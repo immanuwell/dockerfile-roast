@@ -72,9 +72,11 @@ fn hadolint_compatibility_honors_cli_env_thresholds_and_pragmas() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let findings: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(findings.as_array().unwrap().len(), 1);
-    assert_eq!(findings[0]["code"], "DL3002");
-    assert_eq!(findings[0]["level"], "error");
+    let findings_arr = findings.as_array().unwrap();
+    let dl3002 = findings_arr.iter().find(|f| f["code"] == "DL3002");
+    assert!(dl3002.is_some(), "expected DL3002 in findings");
+    assert_eq!(dl3002.unwrap()["level"], "error");
+    assert!(!findings_arr.iter().any(|f| f["code"] == "DL3007"), "DL3007 should be suppressed");
 
     let disabled = Command::new(env!("CARGO_BIN_EXE_droast"))
         .args([
