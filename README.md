@@ -452,11 +452,11 @@ droast completion fish | source
 
 ## what it catches
 
-<p data-droast-rule-count>85 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
+<p data-droast-rule-count>89 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
 
 <!-- BEGIN RULES -->
 <details>
-<summary data-droast-rule-count>all 85 rules</summary>
+<summary data-droast-rule-count>all 89 rules</summary>
 
 ```
 
@@ -497,7 +497,7 @@ droast completion fish | source
   DF015    ERROR    correctness,reliability            Avoid using apt-get without -y flag
   DF016    INFO     performance                        Use --no-install-recommends with apt-get
   DF021    ERROR    security,supply-chain              Avoid executing unverified remote scripts
-  DF027    ERROR    correctness,reliability            Do not use yum without -y flag
+  DF027    ERROR    correctness,reliability            Do not use yum or dnf without -y flag
   DF028    WARN     performance                        Cache-bust apt-get update
   DF029    WARN     performance                        Avoid apk add without --no-cache
   DF037    ERROR    correctness,maintainability        Dockerfile must begin with FROM, ARG, or a comment
@@ -552,7 +552,7 @@ droast completion fish | source
   DF088    ERROR    correctness,reliability            Use valid characters in LABEL keys
   DF089    WARN     correctness,reliability            Do not copy an entire filesystem from another stage
   DF090    WARN     correctness,reliability            Use SHELL instead of replacing /bin/sh
-  DF091    WARN     correctness,reliability            Avoid using Hadolint ignore comments
+  DF091    WARN     correctness,reliability            Avoid Hadolint ignore comments
 
   Use --skip DF001,DF002 to suppress specific rules.
   Use --min-severity warning to hide INFO findings.
