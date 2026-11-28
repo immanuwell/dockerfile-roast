@@ -954,6 +954,20 @@ fn df012_clear_with_healthcheck() {
     assert!(no_rule(&lint(df), "DF012"));
 }
 
+#[test]
+fn df012_does_not_fire_on_cmd_only() {
+    // CMD alone without EXPOSE or ENTRYPOINT indicates a CLI image, not a service.
+    let df = "FROM alpine:3.19\nCMD [\"tool\", \"--help\"]\n";
+    assert!(no_rule(&lint(df), "DF012"));
+}
+
+#[test]
+fn df012_fires_on_entrypoint_without_healthcheck() {
+    // ENTRYPOINT signals a long-running service; HEALTHCHECK should be present.
+    let df = "FROM alpine:3.19\nENTRYPOINT [\"/app/server\"]\nCMD [\"--config\", \"/etc/app.yaml\"]\n";
+    assert!(has_rule(&lint(df), "DF012"));
+}
+
 // ─── DF014: hardcoded secrets in ARG/ENV ─────────────────────────────────────
 
 #[test]
@@ -1054,9 +1068,17 @@ fn df020_clear_when_user_is_inherited_from_named_stage() {
 // ─── DF022: no EXPOSE ────────────────────────────────────────────────────────
 
 #[test]
-fn df022_fires_with_no_expose() {
-    let df = "FROM alpine:3.19\nUSER appuser\nCMD [\"/app/server\"]\n";
+fn df022_fires_with_entrypoint_no_expose() {
+    // ENTRYPOINT without EXPOSE = service that forgot to document its port.
+    let df = "FROM alpine:3.19\nUSER appuser\nENTRYPOINT [\"/app/server\"]\n";
     assert!(has_rule(&lint(df), "DF022"));
+}
+
+#[test]
+fn df022_does_not_fire_on_cmd_only() {
+    // CMD alone without ENTRYPOINT indicates a CLI image; EXPOSE is not required.
+    let df = "FROM alpine:3.19\nUSER appuser\nCMD [\"/app/server\"]\n";
+    assert!(no_rule(&lint(df), "DF022"));
 }
 
 #[test]

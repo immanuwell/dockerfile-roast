@@ -702,6 +702,73 @@ fn messages_commands_create_validate_dump_and_complete() {
 }
 
 #[test]
+fn df033_does_not_fire_outside_git_repo() {
+    // A Dockerfile linted outside any git repository (e.g. a CI artifact dir)
+    // should not trigger DF033 — there is no meaningful build context to check.
+    let root = policy_fixture("df033-no-git");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nRUN echo hi\n").unwrap();
+    // No .dockerignore and no .git anywhere above this temp dir.
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF033",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF033 should not fire outside a git repository, got: {result}"
+    );
+}
+
+#[test]
+fn df033_fires_inside_git_repo_without_dockerignore() {
+    // Inside a git repo with no .dockerignore, DF033 should fire.
+    let root = policy_fixture("df033-with-git");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nRUN echo hi\n").unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF033",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = result["findings"].as_array().unwrap();
+    assert!(
+        !findings.is_empty(),
+        "DF033 should fire inside a git repo without .dockerignore"
+    );
+    assert_eq!(findings[0]["rule"], "DF033");
+}
+
+#[test]
 fn stdin_lint_uses_the_process_working_directory_for_the_ignorefile() {
     let root = policy_fixture("stdin-ignorefile");
     std::fs::write(root.join(".dockerignore"), ".git\n").unwrap();
@@ -1818,6 +1885,8 @@ fn podman_prefers_containerignore_over_dockerignore() {
     let root = std::env::temp_dir().join(format!("droast-podman-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    // .git is required: DF033 is suppressed outside git repositories.
+    std::fs::create_dir(root.join(".git")).unwrap();
     std::fs::write(root.join("Containerfile"), "FROM alpine:3.20\n").unwrap();
     std::fs::write(root.join(".dockerignore"), "target\n").unwrap();
     std::fs::write(

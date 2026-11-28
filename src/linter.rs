@@ -252,6 +252,19 @@ fn finalize_findings(content: &str, findings: &mut Vec<Finding>, opts: &LintOpti
     findings.sort_by(|a, b| a.line.cmp(&b.line).then(b.severity.cmp(&a.severity)));
 }
 
+fn context_is_in_git_repo(context: &Path) -> bool {
+    let mut dir = context;
+    loop {
+        if dir.join(".git").exists() {
+            return true;
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return false,
+        }
+    }
+}
+
 fn add_ignorefile_finding(
     result: &mut LintResult,
     dockerfile: &Path,
@@ -259,6 +272,12 @@ fn add_ignorefile_finding(
     opts: &LintOptions,
 ) {
     if !rule_id_enabled(opts, "DF033") {
+        return;
+    }
+    // Skip when the Dockerfile is not inside a git repository. Outside a repo
+    // (CI artifact dirs, flat corpora) the path is not a real build context,
+    // so the missing-.dockerignore check produces only false positives.
+    if !context_is_in_git_repo(context) {
         return;
     }
     let problem = match repository::ignorefile_problem_for_engine(dockerfile, context, opts.engine)

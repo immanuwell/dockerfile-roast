@@ -1796,7 +1796,7 @@ fn rule_no_healthcheck(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     if has_instr(instrs, "HEALTHCHECK") {
         return vec![];
     }
-    if !has_instr(instrs, "EXPOSE") && !has_instr(instrs, "CMD") {
+    if !has_instr(instrs, "EXPOSE") && !has_instr(instrs, "ENTRYPOINT") {
         return vec![];
     }
     vec![Finding {
@@ -1861,7 +1861,7 @@ fn rule_no_expose(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     if has_instr(instrs, "EXPOSE") {
         return vec![];
     }
-    if !has_instr(instrs, "CMD") && !has_instr(instrs, "ENTRYPOINT") {
+    if !has_instr(instrs, "ENTRYPOINT") {
         return vec![];
     }
     vec![Finding {
