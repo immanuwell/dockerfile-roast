@@ -834,11 +834,14 @@ fn rule_label_key_characters(instrs: &[Instruction], _raw: &str) -> Vec<Finding>
 
             keys.into_iter()
                 .filter(|(key, _)| {
-                    key.is_empty()
-                        || !key.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || matches!(byte, b'.' | b'_' | b'/' | b'-')
-                        })
+                    // Variable references ($VAR, ${VAR}) expand at build time;
+                    // skip static analysis since the actual key is unknown.
+                    !key.contains('$')
+                        && (key.is_empty()
+                            || !key.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric()
+                                    || matches!(byte, b'.' | b'_' | b'/' | b'-')
+                            }))
                 })
                 .map(|(key, word)| {
                     finding_at_span(

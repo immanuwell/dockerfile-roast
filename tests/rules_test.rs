@@ -400,6 +400,18 @@ fn df090_clear_when_using_shell_or_installing_bash() {
     assert!(no_rule(&lint(df), "DF090"));
 }
 
+#[test]
+fn df090_clear_on_ln_to_other_destination() {
+    let df = "FROM alpine:3.20\nRUN ln -s /app/bin/tool /usr/local/bin/tool\n";
+    assert!(no_rule(&lint(df), "DF090"));
+}
+
+#[test]
+fn df090_fires_in_compound_command() {
+    let df = "FROM alpine:3.20\nRUN apk add --no-cache bash && ln -sf /bin/bash /bin/sh\n";
+    assert!(has_rule(&lint(df), "DF090"));
+}
+
 // ─── DF091: Hadolint ignore comments ────────────────────────────────────────
 
 #[test]
@@ -2898,6 +2910,14 @@ fn df088_checks_legacy_label_keys_without_treating_value_as_a_key() {
     let invalid = "FROM alpine:3.20\nLABEL org.example:title \"A label value\"\n";
     assert!(no_rule(&lint(valid), "DF088"));
     assert!(has_rule(&lint(invalid), "DF088"));
+}
+
+#[test]
+fn df088_does_not_fire_on_variable_key() {
+    let df = "FROM alpine:3.20\nLABEL ${MY_KEY}=value\n";
+    assert!(no_rule(&lint(df), "DF088"));
+    let df2 = "FROM alpine:3.20\nLABEL $MY_KEY=value\n";
+    assert!(no_rule(&lint(df2), "DF088"));
 }
 
 #[test]
