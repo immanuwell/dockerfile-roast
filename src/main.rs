@@ -2,6 +2,7 @@ use dockerfile_roast::{
     config, fixes, hadolint, hadolint_compat, invocation, linter, messages, output, repository,
     rules, shellcheck,
 };
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -539,22 +540,41 @@ fn main() -> Result<()> {
 
     if matches!(format, OutputFormat::Sarif | OutputFormat::Json) {
         // Document formats collect all results and emit exactly one valid document.
+        // Build per-file options sequentially (fast: config parsing only),
+        // then lint all files in parallel to match hadolint throughput.
+        let file_cfgs: Result<Vec<(config::PolicySettings, LintOptions, bool)>> = files
+            .iter()
+            .map(|file| -> Result<_> {
+                let settings = effective_settings(&cfg, &cli, &file.dockerfile)?;
+                let file_no_fail = cli.no_fail || settings.no_fail.unwrap_or(no_fail);
+                let mut opts = lint_options(
+                    &settings,
+                    &cli,
+                    shellcheck_mode,
+                    &cfg.shellcheck.exclude,
+                    engine,
+                )?;
+                opts.plan_fixes = true;
+                Ok((settings, opts, file_no_fail))
+            })
+            .collect();
+        let file_cfgs = file_cfgs?;
+
+        let par_results: Vec<Result<linter::LintResult>> = file_cfgs
+            .par_iter()
+            .zip(files.par_iter())
+            .map(|((_, opts, _), file)| lint_one(file, opts))
+            .collect();
+
         let mut all_results: Vec<linter::LintResult> = Vec::new();
-        for file in &files {
-            let settings = effective_settings(&cfg, &cli, &file.dockerfile)?;
-            let mut opts = lint_options(
-                &settings,
-                &cli,
-                shellcheck_mode,
-                &cfg.shellcheck.exclude,
-                engine,
-            )?;
-            opts.plan_fixes = true;
-            let file_no_fail = cli.no_fail || settings.no_fail.unwrap_or(no_fail);
-            match lint_one(file, &opts) {
+        for (lint_result, (settings, _, file_no_fail)) in
+            par_results.into_iter().zip(file_cfgs.iter())
+        {
+            let file_no_fail = *file_no_fail;
+            match lint_result {
                 Ok(mut result) => {
                     let has_blocking_finding = result.findings.iter().any(|finding| {
-                        finding.severity >= fail_on_threshold(&settings, &cli)
+                        finding.severity >= fail_on_threshold(settings, &cli)
                             && is_new_finding(baseline.as_ref(), &result.file, finding)
                     });
                     if has_blocking_finding && !file_no_fail {
@@ -593,22 +613,42 @@ fn main() -> Result<()> {
             output::print_json_lint_results(&all_results);
         }
     } else {
-        for file in &files {
-            let settings = effective_settings(&cfg, &cli, &file.dockerfile)?;
-            let opts = lint_options(
-                &settings,
-                &cli,
-                shellcheck_mode,
-                &cfg.shellcheck.exclude,
-                engine,
-            )?;
-            let file_no_roast = cli.no_roast || settings.no_roast.unwrap_or(no_roast);
-            let file_no_fail = cli.no_fail || settings.no_fail.unwrap_or(no_fail);
-            match lint_one(file, &opts) {
+        // Build per-file options sequentially (fast: config parsing only),
+        // then lint all files in parallel to match hadolint throughput.
+        let file_cfgs: Result<Vec<(config::PolicySettings, LintOptions, bool, bool)>> = files
+            .iter()
+            .map(|file| -> Result<_> {
+                let settings = effective_settings(&cfg, &cli, &file.dockerfile)?;
+                let file_no_roast = cli.no_roast || settings.no_roast.unwrap_or(no_roast);
+                let file_no_fail = cli.no_fail || settings.no_fail.unwrap_or(no_fail);
+                let opts = lint_options(
+                    &settings,
+                    &cli,
+                    shellcheck_mode,
+                    &cfg.shellcheck.exclude,
+                    engine,
+                )?;
+                Ok((settings, opts, file_no_roast, file_no_fail))
+            })
+            .collect();
+        let file_cfgs = file_cfgs?;
+
+        let results: Vec<Result<linter::LintResult>> = file_cfgs
+            .par_iter()
+            .zip(files.par_iter())
+            .map(|((_, opts, _, _), file)| lint_one(file, opts))
+            .collect();
+
+        for (lint_result, (settings, _, file_no_roast, file_no_fail)) in
+            results.into_iter().zip(file_cfgs.iter())
+        {
+            let file_no_roast = *file_no_roast;
+            let file_no_fail = *file_no_fail;
+            match lint_result {
                 Ok(mut result) => {
                     let finding_count_before_filtering = result.findings.len();
                     let has_blocking_finding = result.findings.iter().any(|finding| {
-                        finding.severity >= fail_on_threshold(&settings, &cli)
+                        finding.severity >= fail_on_threshold(settings, &cli)
                             && is_new_finding(baseline.as_ref(), &result.file, finding)
                     });
                     if has_blocking_finding && !file_no_fail {
@@ -643,21 +683,14 @@ fn main() -> Result<()> {
             }
         }
         if cli.write_baseline {
-            // Terminal output is streamed, so lint once more only when writing a
-            // baseline is explicitly requested in this output mode.
-            let mut baseline_results = Vec::new();
-            for file in &files {
-                let settings = effective_settings(&cfg, &cli, &file.dockerfile)?;
-                let opts = lint_options(
-                    &settings,
-                    &cli,
-                    shellcheck_mode,
-                    &cfg.shellcheck.exclude,
-                    engine,
-                )?;
-                let result = lint_one(file, &opts)?;
-                baseline_results.push(result);
-            }
+            // Terminal output is now parallel; re-lint using the already-built opts.
+            let par_baseline: Vec<Result<linter::LintResult>> = file_cfgs
+                .par_iter()
+                .zip(files.par_iter())
+                .map(|((_, opts, _, _), file)| lint_one(file, opts))
+                .collect();
+            let baseline_results: Result<Vec<_>> = par_baseline.into_iter().collect();
+            let baseline_results = baseline_results?;
             let pairs = baseline_results
                 .iter()
                 .map(|result| (result.file.as_str(), result.findings.as_slice()))

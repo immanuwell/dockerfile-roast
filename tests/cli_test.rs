@@ -2020,3 +2020,113 @@ fn no_roast_suppresses_roast_text_in_clean_terminal_output() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn parallel_batch_json_preserves_input_order() {
+    let root = policy_fixture("parallel-order");
+
+    // Three Dockerfiles, each with a known finding (FROM without tag → DF001).
+    // Named a/b/c so lexicographic and input order agree — the test verifies
+    // that droast reports them in the order they were passed, not some other order.
+    let df_a = root.join("a.Dockerfile");
+    let df_b = root.join("b.Dockerfile");
+    let df_c = root.join("c.Dockerfile");
+    std::fs::write(&df_a, "FROM ubuntu\nRUN echo a\n").unwrap();
+    std::fs::write(&df_b, "FROM alpine\nRUN echo b\n").unwrap();
+    std::fs::write(&df_c, "FROM node\nRUN echo c\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--format",
+            "json",
+            "--no-fail",
+            "--check-dockerignore=false",
+            df_a.to_str().unwrap(),
+            df_b.to_str().unwrap(),
+            df_c.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "droast failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let results: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("output should be valid JSON");
+    let results = results.as_array().expect("multi-file JSON should be an array");
+
+    assert_eq!(results.len(), 3, "should have one result per input file");
+
+    // Each result should be in the same position as its input file.
+    assert!(
+        results[0]["file"].as_str().unwrap().ends_with("a.Dockerfile"),
+        "first result should be a.Dockerfile, got: {}",
+        results[0]["file"]
+    );
+    assert!(
+        results[1]["file"].as_str().unwrap().ends_with("b.Dockerfile"),
+        "second result should be b.Dockerfile, got: {}",
+        results[1]["file"]
+    );
+    assert!(
+        results[2]["file"].as_str().unwrap().ends_with("c.Dockerfile"),
+        "third result should be c.Dockerfile, got: {}",
+        results[2]["file"]
+    );
+
+    // Each file should have at least one finding (FROM without tag triggers DF001).
+    for result in results {
+        assert!(
+            !result["findings"].as_array().unwrap().is_empty(),
+            "expected findings in {}",
+            result["file"]
+        );
+    }
+}
+
+#[test]
+fn parallel_batch_json_output_is_deterministic() {
+    let root = policy_fixture("parallel-determinism");
+
+    // Five Dockerfiles — enough to exercise rayon's thread scheduling.
+    let files: Vec<_> = (0..5)
+        .map(|i| {
+            let path = root.join(format!("{i}.Dockerfile"));
+            std::fs::write(
+                &path,
+                format!("FROM ubuntu\nRUN apt-get update\nRUN apt-get install -y curl\nRUN apt-get clean\nRUN rm -rf /var/lib/apt/lists/*\n# file {i}\n"),
+            )
+            .unwrap();
+            path
+        })
+        .collect();
+
+    let run = || {
+        let mut args = vec![
+            "--format",
+            "json",
+            "--no-fail",
+            "--check-dockerignore=false",
+        ];
+        for f in &files {
+            args.push(f.to_str().unwrap());
+        }
+        Command::new(env!("CARGO_BIN_EXE_droast"))
+            .args(&args)
+            .output()
+            .unwrap()
+    };
+
+    let out1 = run();
+    let out2 = run();
+
+    assert!(out1.status.success());
+    assert!(out2.status.success());
+    assert_eq!(
+        out1.stdout, out2.stdout,
+        "parallel batch output should be byte-identical across runs"
+    );
+}
