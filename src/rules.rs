@@ -1581,7 +1581,7 @@ fn rule_many_run_layers(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
         } else if i.instruction == "FROM" {
             consecutive = 0;
         } else if consecutive > 0 {
-            if consecutive >= 4 {
+            if consecutive >= 3 {
                 findings.push(Finding {
                     column: 0,
                     end_line: 0,
@@ -1603,7 +1603,7 @@ fn rule_many_run_layers(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
             consecutive = 0;
         }
     }
-    if consecutive >= 4 {
+    if consecutive >= 3 {
         findings.push(Finding {
             column: 0,
             end_line: 0,

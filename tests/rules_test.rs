@@ -158,6 +158,18 @@ fn df003_clear_on_few_runs() {
 }
 
 #[test]
+fn df003_fires_on_three_runs() {
+    let df = "FROM alpine:3.19\nRUN a\nRUN b\nRUN c\n";
+    assert!(has_rule(&lint(df), "DF003"));
+}
+
+#[test]
+fn df003_clear_on_two_runs() {
+    let df = "FROM alpine:3.19\nRUN a\nRUN b\n";
+    assert!(no_rule(&lint(df), "DF003"));
+}
+
+#[test]
 fn df003_is_an_info_level_advisory() {
     let findings = lint("FROM alpine:3.19\nRUN a\nRUN b\nRUN c\nRUN d\n");
     assert_eq!(finding(&findings, "DF003").severity, Severity::Info);
