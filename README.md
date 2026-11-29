@@ -110,6 +110,12 @@ scoop bucket add droast https://github.com/immanuwell/scoop-droast
 scoop install droast/droast
 ```
 
+**Nix** (NixOS / nixpkgs):
+
+```bash
+nix profile install nixpkgs#droast
+```
+
 **Cargo** ([crates.io](https://crates.io/crates/dockerfile-roast), builds from source):
 
 ```bash
