@@ -103,6 +103,13 @@ curl -fsL ewry.net/droast/install.sh | sh
 brew install droast
 ```
 
+**Scoop** (Windows):
+
+```powershell
+scoop bucket add droast https://github.com/immanuwell/scoop-droast
+scoop install droast/droast
+```
+
 **Cargo** ([crates.io](https://crates.io/crates/dockerfile-roast), builds from source):
 
 ```bash
