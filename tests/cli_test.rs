@@ -1171,6 +1171,47 @@ fn copy_ignored_file_does_not_flag_a_directory_rescued_by_a_nested_negation() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Docker applies ignore patterns in order and lets each one match a parent
+/// of the path, so with `**` first, `!src` brings back everything under `src`.
+#[test]
+fn copy_ignored_file_does_not_flag_files_under_a_directory_re_included_after_double_star() {
+    let root = policy_fixture("copy-ignored-double-star");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM alpine:3.20\nCOPY src/app/main.py /app/main.py\nCOPY scripts/bin/ /usr/local/bin/\nCOPY secret.txt /\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".dockerignore"), "**\n!src\n!scripts/\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            dockerfile.to_str().unwrap(),
+            "--only",
+            "DF077",
+            "--format",
+            "json",
+            "--no-fail",
+            "--check-dockerignore=false",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let sources: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sources, vec![4], "{result}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// When no negation pattern reaches inside the excluded directory, the whole
 /// source really is empty in the build context, so DF077 should still fire.
 #[test]

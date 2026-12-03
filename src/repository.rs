@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hcl::eval::{Context, Evaluate};
 use hcl::{BlockLabel, Body, Expression, Value as HclValue};
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use serde_yaml::Value as YamlValue;
 
@@ -900,18 +900,33 @@ pub fn ignored_copy_sources(
         return Ok(Vec::new());
     };
     let ignorefile_content = std::fs::read_to_string(&ignorefile)?;
-    let mut builder = GitignoreBuilder::new(context);
+    // BuildKit walks each path from the context root down and applies the
+    // patterns in order at every level; a pattern that matched a parent
+    // directory still matches below it, and the last match decides. Git
+    // instead lets the deepest match win, so `**` followed by `!src` would
+    // exclude `src/app.py`, which BuildKit sends. Keep one matcher per
+    // pattern so the order can be applied here.
+    let mut matchers = Vec::new();
     for (index, line) in ignorefile_content.lines().enumerate() {
         let line = if index == 0 {
             line.trim_start_matches('\u{feff}')
         } else {
             line
         };
+        let pattern = anchor_ignore_pattern(line);
+        if pattern.is_empty() || pattern.starts_with('#') {
+            continue;
+        }
+        let (negated, body) = match pattern.strip_prefix('!') {
+            Some(body) => (true, body.to_string()),
+            None => (false, pattern),
+        };
+        let mut builder = GitignoreBuilder::new(context);
         builder
-            .add_line(Some(ignorefile.clone()), &anchor_ignore_pattern(line))
+            .add_line(Some(ignorefile.clone()), &body)
             .map_err(std::io::Error::other)?;
+        matchers.push((builder.build().map_err(std::io::Error::other)?, negated));
     }
-    let matcher = builder.build().map_err(std::io::Error::other)?;
     let root_excluded = context_root_excluded(&ignorefile_content);
     let content = std::fs::read_to_string(dockerfile)?;
     let document = crate::parser::parse_document(&content);
@@ -955,10 +970,7 @@ pub fn ignored_copy_sources(
             if cleaned.starts_with('/') {
                 continue;
             }
-            let candidate = context.join(&cleaned);
-            if matcher
-                .matched_path_or_any_parents(&candidate, false)
-                .is_ignore()
+            if excluded_by_patterns(context, &matchers, &cleaned)
                 && !negation_may_rescue_children(&ignorefile_content, &cleaned)
             {
                 ignored.push((instruction.line, source.value.clone()));
@@ -966,6 +978,38 @@ pub fn ignored_copy_sources(
         }
     }
     Ok(ignored)
+}
+
+/// Whether `cleaned` is excluded, following BuildKit's
+/// `MatchesUsingParentResults`: each level of the path sees the patterns in
+/// order, a pattern that matched the parent directory matches again, and a
+/// pattern is only tried when it could change the result so far.
+fn excluded_by_patterns(context: &Path, matchers: &[(Gitignore, bool)], cleaned: &str) -> bool {
+    let mut parent_matched = vec![false; matchers.len()];
+    let mut excluded = false;
+    let mut prefix = PathBuf::from(context);
+    for component in cleaned.split('/').filter(|part| !part.is_empty()) {
+        prefix.push(component);
+        excluded = false;
+        let mut matched_here = vec![false; matchers.len()];
+        for (index, (matcher, negated)) in matchers.iter().enumerate() {
+            let mut matched = parent_matched[index];
+            if !matched {
+                if *negated != excluded {
+                    continue;
+                }
+                // Docker cleans trailing slashes off patterns, so a pattern
+                // written for a directory also matches a file.
+                matched = matcher.matched(&prefix, true).is_ignore();
+            }
+            matched_here[index] = matched;
+            if matched {
+                excluded = !negated;
+            }
+        }
+        parent_matched = matched_here;
+    }
+    excluded
 }
 
 /// Docker matches every ignore pattern against the whole path from the
