@@ -3,12 +3,21 @@
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::fixes::{self, FixPlan};
 use crate::parser;
 use crate::repository::{self, ContainerEngine, DockerignoreProblem};
 use crate::rules::{self, Finding, Severity};
 use crate::shellcheck;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityBackend {
+    #[default]
+    Auto,
+    Trivy,
+    Grype,
+}
 
 pub struct LintOptions {
     pub skip_rules: Vec<String>,
@@ -35,6 +44,10 @@ pub struct LintOptions {
     pub plan_fixes: bool,
     pub check_eol: bool,
     pub check_security: bool,
+    pub security_backend: SecurityBackend,
+    pub check_stale: bool,
+    pub check_fresh_digest: bool,
+    pub verify_signatures: bool,
 }
 
 impl Default for LintOptions {
@@ -63,6 +76,10 @@ impl Default for LintOptions {
             plan_fixes: false,
             check_eol: false,
             check_security: false,
+            security_backend: SecurityBackend::Auto,
+            check_stale: false,
+            check_fresh_digest: false,
+            verify_signatures: false,
         }
     }
 }
@@ -579,14 +596,19 @@ fn add_eol_findings(result: &mut LintResult, content: &str, opts: &LintOptions) 
 }
 
 
-// ─── DF101: Trivy vulnerability scan ────────────────────────────────────────
+// ─── DF101: Security vulnerability scan (Trivy / Grype) ─────────────────────
 
 #[derive(Default)]
 struct VulnCounts {
     critical: usize,
+    fixable_critical: usize,
     high: usize,
+    fixable_high: usize,
     medium: usize,
+    fixable_medium: usize,
     low: usize,
+    fixable_low: usize,
+    kev_ids: Vec<String>,
 }
 
 impl VulnCounts {
@@ -599,31 +621,77 @@ impl VulnCounts {
         else if self.high > 0 { Severity::Warning }
         else { Severity::Info }
     }
+
+    fn summary_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        for (count, fixable, label) in [
+            (self.critical, self.fixable_critical, "critical"),
+            (self.high, self.fixable_high, "high"),
+            (self.medium, self.fixable_medium, "medium"),
+            (self.low, self.fixable_low, "low"),
+        ] {
+            if count == 0 { continue; }
+            if fixable > 0 {
+                parts.push(format!("{count} {label} ({fixable} fixable)"));
+            } else {
+                parts.push(format!("{count} {label}"));
+            }
+        }
+        parts
+    }
+}
+
+static KEV_CACHE: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+
+fn kev_ids() -> &'static std::collections::HashSet<String> {
+    KEV_CACHE.get_or_init(|| fetch_kev_ids().unwrap_or_default())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn fetch_kev_ids() -> Option<std::collections::HashSet<String>> {
+    let url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(8))
+        .build();
+    let resp = agent.get(url).call().ok()?;
+    let json: serde_json::Value = resp.into_json().ok()?;
+    Some(
+        json["vulnerabilities"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v["cveID"].as_str().map(|s| s.to_string()))
+            .collect(),
+    )
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn fetch_kev_ids() -> Option<std::collections::HashSet<String>> {
+    None
 }
 
 fn run_trivy(image: &str) -> Option<VulnCounts> {
     let output = std::process::Command::new("trivy")
-        .args([
-            "image",
-            "--format", "json",
-            "--quiet",
-            "--no-progress",
-            image,
-        ])
+        .args(["image", "--format", "json", "--quiet", "--no-progress", image])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let kev = kev_ids();
     let mut counts = VulnCounts::default();
     for result in json["Results"].as_array().unwrap_or(&vec![]) {
         for vuln in result["Vulnerabilities"].as_array().unwrap_or(&vec![]) {
+            let fixable = vuln["FixedVersion"].as_str().map_or(false, |v| !v.is_empty());
+            let cve_id = vuln["VulnerabilityID"].as_str().unwrap_or("");
+            if kev.contains(cve_id) {
+                counts.kev_ids.push(cve_id.to_string());
+            }
             match vuln["Severity"].as_str().unwrap_or("") {
-                "CRITICAL" => counts.critical += 1,
-                "HIGH"     => counts.high += 1,
-                "MEDIUM"   => counts.medium += 1,
-                "LOW"      => counts.low += 1,
+                "CRITICAL" => { counts.critical += 1; if fixable { counts.fixable_critical += 1; } }
+                "HIGH"     => { counts.high += 1; if fixable { counts.fixable_high += 1; } }
+                "MEDIUM"   => { counts.medium += 1; if fixable { counts.fixable_medium += 1; } }
+                "LOW"      => { counts.low += 1; if fixable { counts.fixable_low += 1; } }
                 _ => {}
             }
         }
@@ -631,15 +699,61 @@ fn run_trivy(image: &str) -> Option<VulnCounts> {
     if counts.total() == 0 { None } else { Some(counts) }
 }
 
+fn run_grype(image: &str) -> Option<VulnCounts> {
+    let output = std::process::Command::new("grype")
+        .args([image, "-o", "json", "--quiet"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let kev = kev_ids();
+    let mut counts = VulnCounts::default();
+    for m in json["matches"].as_array().unwrap_or(&vec![]) {
+        let vuln = &m["vulnerability"];
+        let fixable = vuln["fix"]["state"].as_str() == Some("fixed");
+        let cve_id = vuln["id"].as_str().unwrap_or("");
+        if kev.contains(cve_id) {
+            counts.kev_ids.push(cve_id.to_string());
+        }
+        match vuln["severity"].as_str().unwrap_or("") {
+            "Critical" => { counts.critical += 1; if fixable { counts.fixable_critical += 1; } }
+            "High"     => { counts.high += 1; if fixable { counts.fixable_high += 1; } }
+            "Medium"   => { counts.medium += 1; if fixable { counts.fixable_medium += 1; } }
+            "Low"      => { counts.low += 1; if fixable { counts.fixable_low += 1; } }
+            _ => {}
+        }
+    }
+    if counts.total() == 0 { None } else { Some(counts) }
+}
+
+fn run_security_scan(image: &str, backend: SecurityBackend) -> (Option<VulnCounts>, &'static str) {
+    match backend {
+        SecurityBackend::Trivy => (run_trivy(image), "Trivy"),
+        SecurityBackend::Grype => (run_grype(image), "Grype"),
+        SecurityBackend::Auto => {
+            let counts = run_trivy(image);
+            if counts.is_some() {
+                (counts, "Trivy")
+            } else {
+                (run_grype(image), "Grype")
+            }
+        }
+    }
+}
+
 fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
     if !opts.check_security || !rule_id_enabled(opts, "DF101") {
         return;
     }
     let instructions = parser::parse(content);
+    let from_instrs: Vec<_> = instructions.iter().filter(|i| i.instruction == "FROM").collect();
+    let total_stages = from_instrs.len();
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut scanned: std::collections::HashSet<String> = Default::default();
 
-    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+    for (idx, instr) in from_instrs.iter().enumerate() {
         let mut tokens = instr.arguments.split_whitespace();
         let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
         let alias = match (tokens.next(), tokens.next()) {
@@ -654,13 +768,23 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
             continue;
         }
 
+        let stage_label = if total_stages <= 1 {
+            String::new()
+        } else if idx + 1 == total_stages {
+            " (runtime stage)".to_string()
+        } else {
+            " (build stage)".to_string()
+        };
+
         if scanned.insert(image.to_ascii_lowercase()) {
-            if let Some(counts) = run_trivy(image) {
-                let mut parts = Vec::new();
-                if counts.critical > 0 { parts.push(format!("{} critical", counts.critical)); }
-                if counts.high > 0 { parts.push(format!("{} high", counts.high)); }
-                if counts.medium > 0 { parts.push(format!("{} medium", counts.medium)); }
-                if counts.low > 0 { parts.push(format!("{} low", counts.low)); }
+            let (counts_opt, backend_name) = run_security_scan(image, opts.security_backend);
+            if let Some(counts) = counts_opt {
+                let parts = counts.summary_parts();
+                let kev_note = if counts.kev_ids.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {} in CISA KEV", counts.kev_ids.len())
+                };
                 result.findings.push(Finding {
                     rule: "DF101".into(),
                     severity: counts.severity(),
@@ -669,12 +793,15 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
                     end_line: 0,
                     end_column: 0,
                     message: format!(
-                        "Trivy found {} vulnerabilities in '{image}': {}",
+                        "{backend_name} found {} CVE(s) in '{image}'{stage_label}: {}{kev_note}",
                         counts.total(),
                         parts.join(", ")
                     ),
                     roast: format!(
-                        "'{image}' has known CVEs. Run 'trivy image {image}' for the full                          list with fix versions. At minimum, upgrade to a newer patch release                          or switch to a more hardened image variant."
+                        "'{image}' has known CVEs. Run '{} image {image}' for the full \
+                         list with fix versions. Upgrade to a newer patch release or switch \
+                         to a more hardened image variant.",
+                        backend_name.to_ascii_lowercase()
                     ),
                 });
             }

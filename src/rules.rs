@@ -94,7 +94,7 @@ pub fn categories_for(id: &str) -> &'static [&'static str] {
         "DF094" | "DF097" => &["reproducibility", "supply-chain"],
         "DF095" | "DF098" => &["performance", "security"],
         "DF100" => &["security", "supply-chain"],
-        "DF101" => &["security", "supply-chain"],
+        "DF101" | "DF102" | "DF103" | "DF104" => &["security", "supply-chain"],
         _ => &[],
     }
 }
@@ -692,8 +692,26 @@ pub fn all_rules() -> Vec<Rule> {
         Rule {
             id: "DF101",
             severity: Severity::Warning,
-            description: "Trivy found vulnerabilities in a base image",
+            description: "Security scanner found vulnerabilities in a base image",
             func: rule_trivy_findings,
+        },
+        Rule {
+            id: "DF102",
+            severity: Severity::Warning,
+            description: "Base image not updated on Docker Hub in over 180 days",
+            func: rule_image_staleness,
+        },
+        Rule {
+            id: "DF103",
+            severity: Severity::Warning,
+            description: "Digest-pinned image no longer matches the current registry digest",
+            func: rule_stale_digest,
+        },
+        Rule {
+            id: "DF104",
+            severity: Severity::Warning,
+            description: "Base image has no verifiable cosign signature",
+            func: rule_cosign_signature,
         },
     ]
 }
@@ -5989,6 +6007,37 @@ fn rule_pkg_manager_mismatch(instrs: &[Instruction], _raw: &str) -> Vec<Finding>
 
 // ─── DF094: Mutable tag without digest ─────────────────────────────────────
 
+/// Return a safer/slimmer tag variant for well-known base images, e.g. `node:18` → `node:18-alpine`.
+fn suggest_safer_base(image: &str) -> Option<String> {
+    let lower = image.to_ascii_lowercase();
+    let name_tag = lower.rsplit_once('/').map_or(lower.as_str(), |(_, r)| r);
+    // Strip digest
+    let name_tag = name_tag.split('@').next().unwrap_or(name_tag);
+    let (name, tag) = name_tag.split_once(':').unwrap_or((name_tag, ""));
+    if tag.is_empty() || tag == "latest" {
+        return None;
+    }
+    let major = tag.split(['.', '-']).next().unwrap_or(tag);
+    match name {
+        "debian" if !tag.ends_with("-slim") => Some(format!("debian:{tag}-slim")),
+        "ubuntu" if !tag.contains("minimal") => Some(format!("ubuntu:{tag}-minimal")),
+        "node" if !tag.contains("alpine") && !tag.contains("slim") => {
+            Some(format!("node:{major}-alpine"))
+        }
+        "python" if !tag.contains("alpine") && !tag.contains("slim") => {
+            Some(format!("python:{major}-slim"))
+        }
+        "golang" if !tag.contains("alpine") => Some(format!("golang:{major}-alpine")),
+        "php" if !tag.contains("alpine") && !tag.contains("fpm") => {
+            Some(format!("php:{tag}-alpine"))
+        }
+        "ruby" if !tag.contains("alpine") && !tag.contains("slim") => {
+            Some(format!("ruby:{major}-alpine"))
+        }
+        _ => None,
+    }
+}
+
 fn rule_unpinned_from_digest(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     let global_args = global_arg_defaults(instrs);
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
@@ -6014,6 +6063,11 @@ fn rule_unpinned_from_digest(instrs: &[Instruction], _raw: &str) -> Vec<Finding>
 
         // Has digest → pinned; uses latest → DF001 already fires
         if !base.contains('@') && image_has_tag(base) && !image_uses_latest_tag(base) {
+            let safer = suggest_safer_base(base);
+            let suggestion = safer
+                .as_deref()
+                .map(|s| format!(" Consider using '{s}' for a smaller attack surface."))
+                .unwrap_or_default();
             findings.push(Finding {
                 rule: "DF094".into(),
                 severity: Severity::Info,
@@ -6022,7 +6076,7 @@ fn rule_unpinned_from_digest(instrs: &[Instruction], _raw: &str) -> Vec<Finding>
                 end_line: 0,
                 end_column: 0,
                 message: format!(
-                    "'{}' uses a mutable tag — image content can change without warning",
+                    "'{}' uses a mutable tag — image content can change without warning.{suggestion}",
                     base
                 ),
                 roast: "Tags are mutable. Someone can repush to this tag and your next build \
@@ -6242,6 +6296,16 @@ fn rule_suggest_distroless(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
         return vec![];
     }
 
+    let (distroless_static, distroless_dynamic) = match language {
+        "Rust" => (
+            "gcr.io/distroless/cc-debian12",
+            "gcr.io/distroless/cc-debian12 (glibc) or gcr.io/distroless/static-debian12 (musl/static)",
+        ),
+        _ => (
+            "gcr.io/distroless/static-debian12",
+            "gcr.io/distroless/static-debian12",
+        ),
+    };
     vec![Finding {
         rule: "DF098".into(),
         severity: Severity::Info,
@@ -6251,12 +6315,12 @@ fn rule_suggest_distroless(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
         end_column: 0,
         message: format!(
             "{language} binary compiled in a build stage — the final stage can use \
-             'FROM scratch' or 'FROM gcr.io/distroless/static-debian12' instead of a full OS"
+             'FROM scratch' or 'FROM {distroless_static}' instead of a full OS"
         ),
         roast: format!(
             "{language} binaries are statically linked by default. The final stage doesn't need \
-             an OS. 'FROM scratch' or 'FROM gcr.io/distroless/static-debian12' would give you \
-             a much smaller and far less exploitable image."
+             an OS. 'FROM scratch' or '{distroless_dynamic}' would give you a much smaller \
+             and far less exploitable image."
         ),
     }]
 }
@@ -6298,8 +6362,20 @@ fn rule_eol_base_image(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     Vec::new()
 }
 
-// ─── DF101: Trivy vulnerability scan (emitted by linter.rs) ────────────────
+// ─── DF101–DF104: network/subprocess checks (emitted by linter.rs) ──────────
 
 fn rule_trivy_findings(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
+}
+
+fn rule_image_staleness(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
+}
+
+fn rule_stale_digest(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
+}
+
+fn rule_cosign_signature(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     Vec::new()
 }

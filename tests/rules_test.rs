@@ -3379,3 +3379,98 @@ fn df100_does_not_fire_without_check_eol() {
     let df = "FROM node:12\nCMD [\"node\"]\n";
     assert!(no_rule(&lint(df), "DF100"));
 }
+
+// ─── DF094: safer tag suggestion ────────────────────────────────────────────
+
+#[test]
+fn df094_message_includes_safer_node_suggestion() {
+    let df = "FROM node:18\nCMD [\"node\"]\n";
+    let findings = lint(df);
+    let f = findings.iter().find(|f| f.rule == "DF094").unwrap();
+    assert!(
+        f.message.contains("node:18-alpine"),
+        "expected safer tag suggestion in message: {}",
+        f.message
+    );
+}
+
+#[test]
+fn df094_message_includes_safer_python_suggestion() {
+    let df = "FROM python:3.11\nCMD [\"python\"]\n";
+    let findings = lint(df);
+    let f = findings.iter().find(|f| f.rule == "DF094").unwrap();
+    assert!(
+        f.message.contains("python:3-slim"),
+        "expected safer tag suggestion in message: {}",
+        f.message
+    );
+}
+
+#[test]
+fn df094_no_suggestion_for_already_slim_image() {
+    let df = "FROM node:18-alpine\nCMD [\"node\"]\n";
+    let findings = lint(df);
+    let f = findings.iter().find(|f| f.rule == "DF094").unwrap();
+    // The finding still fires (mutable tag), but no suggestion since it's already slim
+    assert!(
+        !f.message.contains("Consider using"),
+        "should not suggest for already-slim image: {}",
+        f.message
+    );
+}
+
+// ─── DF098: Rust-specific distroless suggestion ──────────────────────────────
+
+#[test]
+fn df098_rust_suggests_cc_debian12() {
+    let df = "\
+FROM rust:1.75 AS builder
+RUN cargo build --release
+FROM debian:bookworm-slim
+COPY --from=builder /target/release/app /app
+CMD [\"/app\"]
+";
+    let findings = lint(df);
+    let f = findings.iter().find(|f| f.rule == "DF098").unwrap();
+    assert!(
+        f.message.contains("cc-debian12"),
+        "Rust DF098 message should mention cc-debian12: {}",
+        f.message
+    );
+}
+
+#[test]
+fn df098_go_suggests_static_debian12() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM ubuntu:22.04
+COPY --from=builder /app /app
+ENTRYPOINT [\"/app\"]
+";
+    let findings = lint(df);
+    let f = findings.iter().find(|f| f.rule == "DF098").unwrap();
+    assert!(
+        f.message.contains("static-debian12"),
+        "Go DF098 message should mention static-debian12: {}",
+        f.message
+    );
+    assert!(
+        !f.message.contains("cc-debian12"),
+        "Go DF098 should not suggest cc-debian12: {}",
+        f.message
+    );
+}
+
+// ─── DF101–DF104: network/subprocess placeholders don't fire from rules.rs ───
+
+#[test]
+fn df101_to_df104_do_not_fire_from_rule_function() {
+    let df = "FROM alpine:3.20\nCMD [\"sh\"]\n";
+    for rule_id in ["DF101", "DF102", "DF103", "DF104"] {
+        assert!(
+            no_rule(&lint(df), rule_id),
+            "{rule_id} should not fire from rule function (emitted by linter.rs)"
+        );
+    }
+}

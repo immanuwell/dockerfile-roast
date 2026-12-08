@@ -2453,3 +2453,98 @@ fn df101_does_not_fire_in_rules_without_security_flag() {
     let findings = (rule.func)(&instrs, "FROM node:12\nCMD [\"node\"]\n");
     assert!(findings.is_empty());
 }
+
+#[test]
+fn security_backend_flag_accepted() {
+    let root = policy_fixture("df101-backend-arg");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nCMD [\"sh\"]\n").unwrap();
+
+    for backend in ["auto", "trivy", "grype"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+            .args([
+                "--security",
+                "--security-backend",
+                backend,
+                "--only",
+                "DF101",
+                "--format",
+                "json",
+                "--no-fail",
+                dockerfile.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "--security-backend {backend} caused a crash: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn check_stale_flag_accepted() {
+    let root = policy_fixture("df102-no-network");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nCMD [\"sh\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--check-stale",
+            "--only",
+            "DF102",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn check_fresh_digest_flag_accepted() {
+    let root = policy_fixture("df103-no-network");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM alpine:3.20@sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef\nCMD [\"sh\"]\n",
+    ).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--check-fresh-digest",
+            "--only",
+            "DF103",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn verify_signatures_flag_accepted() {
+    let root = policy_fixture("df104-no-cosign");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nCMD [\"sh\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--verify-signatures",
+            "--only",
+            "DF104",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

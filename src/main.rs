@@ -77,6 +77,23 @@ impl From<EngineArg> for repository::ContainerEngine {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SecurityBackendArg {
+    Auto,
+    Trivy,
+    Grype,
+}
+
+impl From<SecurityBackendArg> for linter::SecurityBackend {
+    fn from(b: SecurityBackendArg) -> Self {
+        match b {
+            SecurityBackendArg::Auto => Self::Auto,
+            SecurityBackendArg::Trivy => Self::Trivy,
+            SecurityBackendArg::Grype => Self::Grype,
+        }
+    }
+}
+
 impl From<ShellcheckModeArg> for shellcheck::Mode {
     fn from(mode: ShellcheckModeArg) -> Self {
         match mode {
@@ -329,9 +346,25 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     check_eol: bool,
 
-    /// Scan base images for CVEs with Trivy (requires Trivy on PATH)
+    /// Scan base images for CVEs with Trivy or Grype (requires the tool on PATH)
     #[arg(long, default_value_t = false)]
     security: bool,
+
+    /// Security scanner to use: auto (tries Trivy then Grype), trivy, or grype
+    #[arg(long, value_enum, default_value = "auto")]
+    security_backend: SecurityBackendArg,
+
+    /// Check Docker Hub image freshness: flag images not pushed in over 180 days
+    #[arg(long, default_value_t = false)]
+    check_stale: bool,
+
+    /// Check whether digest-pinned images still resolve to the pinned digest
+    #[arg(long, default_value_t = false)]
+    check_fresh_digest: bool,
+
+    /// Verify image signatures via cosign (requires cosign on PATH)
+    #[arg(long, default_value_t = false)]
+    verify_signatures: bool,
 
     /// Build-context conventions to use: docker or podman
     #[arg(long, value_enum)]
@@ -837,6 +870,10 @@ fn lint_options(
         plan_fixes: false,
         check_eol: cli.check_eol,
         check_security: cli.security,
+        security_backend: cli.security_backend.into(),
+        check_stale: cli.check_stale,
+        check_fresh_digest: cli.check_fresh_digest,
+        verify_signatures: cli.verify_signatures,
     })
 }
 
