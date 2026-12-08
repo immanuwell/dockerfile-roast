@@ -2339,3 +2339,56 @@ fn df096_clear_when_no_dockerignore() {
         "DF096 should not fire when .dockerignore is absent (DF033 handles that)"
     );
 }
+
+// ─── DF100: EOL base image (--check-eol) ─────────────────────────────────────
+
+#[test]
+fn check_eol_flag_is_accepted() {
+    let root = policy_fixture("df100-flag-accepted");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nCMD [\"sh\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--check-eol",
+            "--only",
+            "DF100",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    // The command should not crash regardless of network availability
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    // findings may be empty (no network) or non-empty; either is valid
+    assert!(result.is_object(), "output should be valid JSON");
+}
+
+#[test]
+fn check_eol_not_requested_by_default() {
+    // Without --check-eol, DF100 never fires even for known-EOL images
+    let root = policy_fixture("df100-off-by-default");
+    let dockerfile = root.join("Dockerfile");
+    // node:12 is definitely EOL (EOL April 2022)
+    std::fs::write(&dockerfile, "FROM node:12\nCMD [\"node\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF100",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF100 should not fire without --check-eol"
+    );
+}

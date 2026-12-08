@@ -93,6 +93,7 @@ pub fn categories_for(id: &str) -> &'static [&'static str] {
         "DF093" => &["correctness"],
         "DF094" | "DF097" => &["reproducibility", "supply-chain"],
         "DF095" | "DF098" => &["performance", "security"],
+        "DF100" => &["security", "supply-chain"],
         _ => &[],
     }
 }
@@ -680,6 +681,12 @@ pub fn all_rules() -> Vec<Rule> {
             severity: Severity::Info,
             description: "EXPOSE uses a privileged port (< 1024)",
             func: rule_privileged_expose,
+        },
+        Rule {
+            id: "DF100",
+            severity: Severity::Warning,
+            description: "Base image is end-of-life",
+            func: rule_eol_base_image,
         },
     ]
 }
@@ -6276,4 +6283,10 @@ fn rule_privileged_expose(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
         }
     }
     findings
+}
+
+// ─── DF100: EOL base image (emitted by linter.rs) ──────────────────────────
+
+fn rule_eol_base_image(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
 }

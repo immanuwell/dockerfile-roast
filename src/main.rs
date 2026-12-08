@@ -325,6 +325,10 @@ struct Cli {
     #[arg(long = "check-ignorefile", alias = "check-dockerignore", default_value_t = true, action = clap::ArgAction::Set)]
     check_dockerignore: bool,
 
+    /// Check base images against endoflife.date (requires network access)
+    #[arg(long, default_value_t = false)]
+    check_eol: bool,
+
     /// Build-context conventions to use: docker or podman
     #[arg(long, value_enum)]
     engine: Option<EngineArg>,
@@ -827,6 +831,7 @@ fn lint_options(
             .map(|code| code.to_ascii_uppercase())
             .collect(),
         plan_fixes: false,
+        check_eol: cli.check_eol,
     })
 }
 
