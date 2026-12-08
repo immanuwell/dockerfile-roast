@@ -465,11 +465,11 @@ droast completion fish | source
 
 ## what it catches
 
-<p data-droast-rule-count>97 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
+<p data-droast-rule-count>98 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
 
 <!-- BEGIN RULES -->
 <details>
-<summary data-droast-rule-count>all 97 rules</summary>
+<summary data-droast-rule-count>all 98 rules</summary>
 
 ```
 
@@ -574,6 +574,7 @@ droast completion fish | source
   DF097    WARN     reproducibility,supply-chain       FROM resolves through build arguments — base image can be overridden at build time
   DF098    INFO     performance,security               Static binary in a heavy OS runtime stage — consider FROM scratch or distroless
   DF099    INFO     security                           EXPOSE uses a privileged port (< 1024)
+  DF100    WARN     security,supply-chain              Base image is end-of-life
 
   Use --skip DF001,DF002 to suppress specific rules.
   Use --min-severity warning to hide INFO findings.
