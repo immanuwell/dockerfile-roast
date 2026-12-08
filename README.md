@@ -484,11 +484,11 @@ droast completion fish | source
 
 ## what it catches
 
-<p data-droast-rule-count>99 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
+<p data-droast-rule-count>102 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
 
 <!-- BEGIN RULES -->
 <details>
-<summary data-droast-rule-count>all 99 rules</summary>
+<summary data-droast-rule-count>all 102 rules</summary>
 
 ```
 
@@ -594,7 +594,10 @@ droast completion fish | source
   DF098    INFO     performance,security               Static binary in a heavy OS runtime stage — consider FROM scratch or distroless
   DF099    INFO     security                           EXPOSE uses a privileged port (< 1024)
   DF100    WARN     security,supply-chain              Base image is end-of-life
-  DF101    WARN     security,supply-chain              Trivy found vulnerabilities in a base image
+  DF101    WARN     security,supply-chain              Security scanner found vulnerabilities in a base image
+  DF102    WARN     security,supply-chain              Base image not updated on Docker Hub in over 180 days
+  DF103    WARN     security,supply-chain              Digest-pinned image no longer matches the current registry digest
+  DF104    WARN     security,supply-chain              Base image has no verifiable cosign signature
 
   Use --skip DF001,DF002 to suppress specific rules.
   Use --min-severity warning to hide INFO findings.
