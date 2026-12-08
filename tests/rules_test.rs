@@ -1,5 +1,6 @@
 //! Integration tests verifying each lint rule fires (or doesn't) correctly.
 
+use dockerfile_roast::linter::{self, LintOptions};
 use dockerfile_roast::parser;
 use dockerfile_roast::rules::{all_rules, Finding, Severity, ALL_CATEGORIES};
 
@@ -3473,4 +3474,58 @@ fn df101_to_df104_do_not_fire_from_rule_function() {
             "{rule_id} should not fire from rule function (emitted by linter.rs)"
         );
     }
+}
+
+// ─── DF102: staleness not requested by default ───────────────────────────────
+
+#[test]
+fn df102_does_not_fire_without_check_stale() {
+    let df = "FROM alpine:3.20\nCMD [\"sh\"]\n";
+    assert!(no_rule(&lint(df), "DF102"));
+}
+
+#[test]
+fn df102_does_not_fire_via_linter_without_check_stale() {
+    let df = "FROM alpine:3.20\nCMD [\"sh\"]\n";
+    let result = linter::lint_content(df, "Dockerfile", &LintOptions::default());
+    assert!(
+        result.findings.iter().all(|f| f.rule != "DF102"),
+        "DF102 should not fire without check_stale=true"
+    );
+}
+
+// ─── DF103: digest freshness not requested by default ────────────────────────
+
+#[test]
+fn df103_does_not_fire_without_check_fresh_digest() {
+    let df = "FROM alpine:3.20@sha256:abc123\nCMD [\"sh\"]\n";
+    assert!(no_rule(&lint(df), "DF103"));
+}
+
+#[test]
+fn df103_does_not_fire_via_linter_without_flag() {
+    let df = "FROM alpine:3.20@sha256:abc123\nCMD [\"sh\"]\n";
+    let result = linter::lint_content(df, "Dockerfile", &LintOptions::default());
+    assert!(
+        result.findings.iter().all(|f| f.rule != "DF103"),
+        "DF103 should not fire without check_fresh_digest=true"
+    );
+}
+
+// ─── DF104: cosign not requested by default ───────────────────────────────────
+
+#[test]
+fn df104_does_not_fire_without_verify_signatures() {
+    let df = "FROM alpine:3.20\nCMD [\"sh\"]\n";
+    assert!(no_rule(&lint(df), "DF104"));
+}
+
+#[test]
+fn df104_does_not_fire_via_linter_without_flag() {
+    let df = "FROM alpine:3.20\nCMD [\"sh\"]\n";
+    let result = linter::lint_content(df, "Dockerfile", &LintOptions::default());
+    assert!(
+        result.findings.iter().all(|f| f.rule != "DF104"),
+        "DF104 should not fire without verify_signatures=true"
+    );
 }

@@ -108,6 +108,15 @@ pub fn lint_content(content: &str, filename: &str, opts: &LintOptions) -> LintRe
     if opts.check_security {
         add_trivy_findings(&mut result, content, opts);
     }
+    if opts.check_stale {
+        add_staleness_findings(&mut result, content, opts);
+    }
+    if opts.check_fresh_digest {
+        add_digest_freshness_findings(&mut result, content, opts);
+    }
+    if opts.verify_signatures {
+        add_signature_findings(&mut result, content, opts);
+    }
     finalize_findings(content, &mut result.findings, opts);
     if opts.plan_fixes {
         result.fix_plan = fixes::plan(
@@ -209,6 +218,15 @@ pub fn lint_file_with_context(
     }
     if opts.check_security {
         add_trivy_findings(&mut result, &content, opts);
+    }
+    if opts.check_stale {
+        add_staleness_findings(&mut result, &content, opts);
+    }
+    if opts.check_fresh_digest {
+        add_digest_freshness_findings(&mut result, &content, opts);
+    }
+    if opts.verify_signatures {
+        add_signature_findings(&mut result, &content, opts);
     }
     if rule_id_enabled(opts, "DF007") {
         contextualize_copy_all_findings(&mut result, path, context, opts);
@@ -812,6 +830,324 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
         }
     }
 }
+
+// ─── Date helpers ────────────────────────────────────────────────────────────
+
+fn parse_ymd(date: &str) -> Option<(i32, u8, u8)> {
+    let mut parts = date.splitn(3, '-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u8 = parts.next()?.parse().ok()?;
+    let d: u8 = parts.next()?.parse().ok()?;
+    Some((y, m, d))
+}
+
+// Returns the Julian Day Number for a Gregorian calendar date.
+fn ymd_to_days(y: i32, m: u8, d: u8) -> u64 {
+    // Algorithm from https://en.wikipedia.org/wiki/Julian_day
+    let y = y as i64;
+    let m = m as i64;
+    let d = d as i64;
+    let jdn = (1461 * (y + 4800 + (m - 14) / 12)) / 4
+        + (367 * (m - 2 - 12 * ((m - 14) / 12))) / 12
+        - (3 * ((y + 4900 + (m - 14) / 12) / 100)) / 4
+        + d
+        - 32075;
+    jdn as u64
+}
+
+// ─── DF102: Image staleness (Docker Hub last-push) ──────────────────────────
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn dockerhub_last_push_days_ago(image: &str) -> Option<u64> {
+    // Only works for Docker Hub (no registry prefix, or docker.io prefix)
+    let lower = image.to_ascii_lowercase();
+    let name_tag = if let Some((host, rest)) = lower.split_once('/') {
+        if host.contains('.') || host.contains(':') {
+            return None; // non-Docker Hub registry
+        }
+        // Could be "library/name:tag" or "org/name:tag" — reconstruct
+        rest
+    } else {
+        lower.as_str()
+    };
+    // Strip digest
+    let name_tag = name_tag.split('@').next().unwrap_or(name_tag);
+    let (repo, tag) = name_tag.split_once(':').unwrap_or((name_tag, "latest"));
+    // Docker Hub uses "library/name" for official images
+    let repo_path = if repo.contains('/') {
+        repo.to_string()
+    } else {
+        format!("library/{repo}")
+    };
+
+    let url = format!("https://hub.docker.com/v2/repositories/{repo_path}/tags/{tag}");
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    let resp = agent.get(&url).call().ok()?;
+    if resp.status() != 200 {
+        return None;
+    }
+    let json: serde_json::Value = resp.into_json().ok()?;
+    let last_updated = json["last_updated"].as_str()?;
+    // Parse ISO-8601 date (e.g. "2023-06-15T12:00:00.000000Z")
+    let date_part = last_updated.split('T').next()?;
+    let push_date = parse_ymd(date_part)?;
+    let today = time::OffsetDateTime::now_utc().date();
+    let today_secs = ymd_to_days(today.year(), today.month() as u8, today.day());
+    let push_secs = ymd_to_days(push_date.0, push_date.1, push_date.2);
+    if today_secs < push_secs { None } else { Some(today_secs - push_secs) }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn dockerhub_last_push_days_ago(_image: &str) -> Option<u64> {
+    None
+}
+
+fn add_staleness_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
+    if !opts.check_stale || !rule_id_enabled(opts, "DF102") {
+        return;
+    }
+    let instructions = parser::parse(content);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut checked: std::collections::HashSet<String> = Default::default();
+    const STALE_DAYS: u64 = 180;
+
+    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+        let mut tokens = instr.arguments.split_whitespace();
+        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
+        let alias = match (tokens.next(), tokens.next()) {
+            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
+            _ => None,
+        };
+
+        if image.eq_ignore_ascii_case("scratch")
+            || stage_aliases.contains(&image.to_ascii_lowercase())
+        {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        if checked.insert(image.to_ascii_lowercase()) {
+            if let Some(days) = dockerhub_last_push_days_ago(image) {
+                if days > STALE_DAYS {
+                    result.findings.push(Finding {
+                        rule: "DF102".into(),
+                        severity: Severity::Warning,
+                        line: instr.line,
+                        column: 0,
+                        end_line: 0,
+                        end_column: 0,
+                        message: format!(
+                            "'{image}' was last pushed to Docker Hub {days} days ago (threshold: {STALE_DAYS})"
+                        ),
+                        roast: format!(
+                            "'{image}' hasn't been updated in {days} days. Stale images miss security \
+                             patches. Check if a newer tag exists or switch to an actively maintained image."
+                        ),
+                    });
+                }
+            }
+        }
+
+        if let Some(a) = alias {
+            stage_aliases.insert(a.to_ascii_lowercase());
+        }
+    }
+}
+
+
+// ─── DF103: Digest freshness ─────────────────────────────────────────────────
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn fetch_current_digest(image: &str) -> Option<String> {
+    // image must contain @ for a digest pin; we fetch the current digest for image:tag
+    // e.g. "alpine:3.20@sha256:abc" → fetch digest for "alpine:3.20" and compare
+    let (image_ref, _pinned_digest) = image.split_once('@')?;
+    // Only Docker Hub images for now
+    let lower = image_ref.to_ascii_lowercase();
+    let name_tag = if let Some((host, _rest)) = lower.split_once('/') {
+        if host.contains('.') || host.contains(':') {
+            return None;
+        }
+        lower.as_str()
+    } else {
+        lower.as_str()
+    };
+    let (name, tag) = name_tag.split_once(':').unwrap_or((name_tag, "latest"));
+    let repo = if name.contains('/') {
+        name.to_string()
+    } else {
+        format!("library/{name}")
+    };
+
+    // Get bearer token from Docker Hub auth
+    let auth_url = format!(
+        "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{}:pull",
+        repo
+    );
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    let token_resp: serde_json::Value = agent.get(&auth_url).call().ok()?.into_json().ok()?;
+    let token = token_resp["token"].as_str()?;
+
+    let manifest_url = format!("https://registry-1.docker.io/v2/{repo}/manifests/{tag}");
+    let resp = agent
+        .get(&manifest_url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json")
+        .call()
+        .ok()?;
+    // The digest is in the Docker-Content-Digest response header
+    resp.header("Docker-Content-Digest").map(|d| d.to_string())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn fetch_current_digest(_image: &str) -> Option<String> {
+    None
+}
+
+fn add_digest_freshness_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
+    if !opts.check_fresh_digest || !rule_id_enabled(opts, "DF103") {
+        return;
+    }
+    let instructions = parser::parse(content);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut checked: std::collections::HashSet<String> = Default::default();
+
+    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+        let mut tokens = instr.arguments.split_whitespace();
+        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
+        let alias = match (tokens.next(), tokens.next()) {
+            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
+            _ => None,
+        };
+
+        if image.eq_ignore_ascii_case("scratch")
+            || stage_aliases.contains(&image.to_ascii_lowercase())
+        {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        // Only process digest-pinned references
+        if !image.contains('@') {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        if checked.insert(image.to_ascii_lowercase()) {
+            let pinned_digest = image.split('@').nth(1).unwrap_or("");
+            if let Some(current) = fetch_current_digest(image) {
+                if !current.is_empty() && current != pinned_digest {
+                    result.findings.push(Finding {
+                        rule: "DF103".into(),
+                        severity: Severity::Warning,
+                        line: instr.line,
+                        column: 0,
+                        end_line: 0,
+                        end_column: 0,
+                        message: format!(
+                            "'{image}' pinned digest is outdated — current registry digest is '{current}'"
+                        ),
+                        roast: format!(
+                            "The registry now serves a different image for this tag. \
+                             Your pin is stale: update to '{current}' to get the latest security patches."
+                        ),
+                    });
+                }
+            }
+        }
+
+        if let Some(a) = alias {
+            stage_aliases.insert(a.to_ascii_lowercase());
+        }
+    }
+}
+
+
+// ─── DF104: Image signature verification via cosign ─────────────────────────
+
+#[derive(Debug, PartialEq, Eq)]
+enum CosignResult {
+    Verified,
+    NoSignature,
+    NotInstalled,
+}
+
+fn run_cosign(image: &str) -> CosignResult {
+    let output = std::process::Command::new("cosign")
+        .args([
+            "verify",
+            "--insecure-ignore-tlog",
+            "--certificate-identity-regexp=.*",
+            "--certificate-oidc-issuer-regexp=.*",
+            image,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match output {
+        Err(_) => CosignResult::NotInstalled,
+        Ok(out) if out.status.success() => CosignResult::Verified,
+        Ok(_) => CosignResult::NoSignature,
+    }
+}
+
+fn add_signature_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
+    if !opts.verify_signatures || !rule_id_enabled(opts, "DF104") {
+        return;
+    }
+    let instructions = parser::parse(content);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut checked: std::collections::HashSet<String> = Default::default();
+
+    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+        let mut tokens = instr.arguments.split_whitespace();
+        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
+        let alias = match (tokens.next(), tokens.next()) {
+            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
+            _ => None,
+        };
+
+        if image.eq_ignore_ascii_case("scratch")
+            || stage_aliases.contains(&image.to_ascii_lowercase())
+        {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        if checked.insert(image.to_ascii_lowercase()) {
+            match run_cosign(image) {
+                CosignResult::NoSignature => {
+                    result.findings.push(Finding {
+                        rule: "DF104".into(),
+                        severity: Severity::Warning,
+                        line: instr.line,
+                        column: 0,
+                        end_line: 0,
+                        end_column: 0,
+                        message: format!(
+                            "'{image}' has no verifiable cosign signature"
+                        ),
+                        roast: format!(
+                            "'{image}' was not signed with cosign. Without signature verification \
+                             you cannot confirm the image came from its claimed publisher. \
+                             Sign your images or use a base that publishes cosign signatures."
+                        ),
+                    });
+                }
+                CosignResult::Verified | CosignResult::NotInstalled => {}
+            }
+        }
+
+        if let Some(a) = alias {
+            stage_aliases.insert(a.to_ascii_lowercase());
+        }
+    }
+}
+
 
 fn contextualize_copy_all_findings(
     result: &mut LintResult,
