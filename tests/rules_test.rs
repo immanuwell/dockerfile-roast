@@ -2,6 +2,7 @@
 
 use dockerfile_roast::linter::{self, LintOptions};
 use dockerfile_roast::parser;
+use dockerfile_roast::recommend::{self, RecommendOptions};
 use dockerfile_roast::rules::{all_rules, Finding, Severity, ALL_CATEGORIES};
 
 fn lint(dockerfile: &str) -> Vec<Finding> {
@@ -3528,4 +3529,66 @@ fn df104_does_not_fire_via_linter_without_flag() {
         result.findings.iter().all(|f| f.rule != "DF104"),
         "DF104 should not fire without verify_signatures=true"
     );
+}
+
+// ─── recommend module unit tests ─────────────────────────────────────────────
+
+#[test]
+fn recommend_node_suggests_alpine() {
+    let df = "FROM node:18\nCMD [\"node\"]\n";
+    let report = recommend::recommend(df, &RecommendOptions::default());
+    assert!(!report.entries.is_empty(), "node:18 should have recommendations");
+    let all_images: Vec<_> = report.entries.iter()
+        .flat_map(|e| e.alternatives.iter().map(|a| a.image.as_str()))
+        .collect();
+    assert!(
+        all_images.iter().any(|img| img.contains("alpine") || img.contains("slim")),
+        "should suggest alpine or slim for node:18: {all_images:?}"
+    );
+}
+
+#[test]
+fn recommend_multistage_go_suggests_distroless() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM debian:bookworm
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    let report = recommend::recommend(df, &RecommendOptions::default());
+    // The debian runtime stage should get distroless suggestions
+    let runtime_entry = report.entries.iter().find(|e| e.is_runtime);
+    assert!(runtime_entry.is_some(), "should have a runtime entry for debian stage");
+    let all_images: Vec<_> = runtime_entry.unwrap().alternatives.iter().map(|a| a.image.as_str()).collect();
+    assert!(
+        all_images.iter().any(|img| img.contains("distroless") || img.contains("slim")),
+        "debian runtime stage should suggest distroless or slim: {all_images:?}"
+    );
+}
+
+#[test]
+fn recommend_scratch_has_no_entries() {
+    let df = "FROM scratch\nCOPY app /app\nCMD [\"/app\"]\n";
+    let report = recommend::recommend(df, &RecommendOptions::default());
+    assert!(
+        report.entries.is_empty(),
+        "scratch has nothing to recommend"
+    );
+}
+
+#[test]
+fn recommend_already_alpine_has_fewer_suggestions() {
+    let df = "FROM node:18-alpine\nCMD [\"node\"]\n";
+    let report = recommend::recommend(df, &RecommendOptions::default());
+    // node:18-alpine in a single-stage build: no suggestions since already alpine
+    if !report.entries.is_empty() {
+        let all_images: Vec<_> = report.entries.iter()
+            .flat_map(|e| e.alternatives.iter().map(|a| a.image.as_str()))
+            .collect();
+        assert!(
+            !all_images.iter().any(|img| img.contains("alpine")),
+            "should not suggest alpine when already on alpine: {all_images:?}"
+        );
+    }
 }

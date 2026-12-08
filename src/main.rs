@@ -1,6 +1,6 @@
 use dockerfile_roast::{
-    config, fixes, hadolint, hadolint_compat, invocation, linter, messages, output, repository,
-    rules, shellcheck,
+    config, fixes, hadolint, hadolint_compat, invocation, linter, messages, output, recommend,
+    repository, rules, shellcheck,
 };
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use colored::*;
@@ -161,6 +161,15 @@ enum Commands {
     Messages {
         #[command(subcommand)]
         command: MessageCommands,
+    },
+
+    /// Suggest safer or slimmer base image alternatives for a Dockerfile
+    Recommend {
+        #[arg(value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Show alternatives even for already-slim images
+        #[arg(long)]
+        show_all: bool,
     },
 }
 
@@ -446,6 +455,9 @@ fn main() -> Result<()> {
         }
         Some(Commands::Invocations { paths, format }) => {
             return cmd_invocations(&cli, paths, format);
+        }
+        Some(Commands::Recommend { files, show_all }) => {
+            return cmd_recommend(files, *show_all);
         }
         None => {}
     }
@@ -1563,4 +1575,72 @@ fn print_rule_list_json() {
         "{}",
         serde_json::to_string_pretty(&rules).expect("rule metadata is serializable")
     );
+}
+
+fn cmd_recommend(files: &[PathBuf], show_all: bool) -> anyhow::Result<()> {
+    let paths: Vec<PathBuf> = if files.is_empty() {
+        // Default: look for Dockerfile in current directory
+        let df = PathBuf::from("Dockerfile");
+        if df.exists() {
+            vec![df]
+        } else {
+            anyhow::bail!("No Dockerfile found. Pass a file path or run from a directory containing a Dockerfile.");
+        }
+    } else {
+        files.to_vec()
+    };
+
+    let opts = recommend::RecommendOptions { show_all };
+    let mut any = false;
+
+    for path in &paths {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read '{}'", path.display()))?;
+        let report = recommend::recommend(&content, &opts);
+
+        if report.entries.is_empty() {
+            println!(
+                "{} {} — no recommendations (image choices look good)",
+                "✓".green().bold(),
+                path.display()
+            );
+            continue;
+        }
+
+        println!(
+            "{} {}",
+            "→".cyan().bold(),
+            path.display()
+        );
+        for entry in &report.entries {
+            let stage = if entry.is_runtime {
+                " (runtime stage)".to_string()
+            } else {
+                " (build stage)".to_string()
+            };
+            println!(
+                "\n  {} line {}{}: {}",
+                "FROM".cyan(),
+                entry.line,
+                stage,
+                entry.image.bold()
+            );
+            for alt in &entry.alternatives {
+                println!(
+                    "    {} {}",
+                    "→".yellow(),
+                    alt.image.green()
+                );
+                println!("      {}", alt.reason);
+            }
+        }
+        println!();
+        any = true;
+    }
+
+    if any {
+        Ok(())
+    } else {
+        Ok(())
+    }
 }

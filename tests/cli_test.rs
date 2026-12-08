@@ -2548,3 +2548,80 @@ fn verify_signatures_flag_accepted() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+// ─── droast recommend subcommand ─────────────────────────────────────────────
+
+#[test]
+fn recommend_subcommand_works_on_node_dockerfile() {
+    let root = policy_fixture("recommend-node");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM node:18\nCOPY . .\nCMD [\"node\", \"index.js\"]\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args(["recommend", dockerfile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Should suggest a slimmer node variant
+    assert!(
+        stdout.contains("node:18-alpine") || stdout.contains("node:18-slim"),
+        "recommend should suggest a slimmer node variant: {stdout}"
+    );
+}
+
+#[test]
+fn recommend_subcommand_multistage_go() {
+    let root = policy_fixture("recommend-go-multistage");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM ubuntu:22.04
+COPY --from=builder /app /app
+ENTRYPOINT [\"/app\"]
+",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args(["recommend", dockerfile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Should suggest scratch or distroless for the runtime stage
+    assert!(
+        stdout.contains("scratch") || stdout.contains("distroless"),
+        "recommend should suggest scratch/distroless for multi-stage Go: {stdout}"
+    );
+}
+
+#[test]
+fn recommend_no_suggestions_for_already_optimal() {
+    let root = policy_fixture("recommend-optimal");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM alpine:3.20\nRUN apk add --no-cache curl\nCMD [\"curl\"]\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args(["recommend", dockerfile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // Should indicate no recommendations
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("no recommendations") || stdout.contains("✓"),
+        "alpine should not need recommendations: {stdout}"
+    );
+}

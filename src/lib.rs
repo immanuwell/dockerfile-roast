@@ -16,6 +16,7 @@ pub mod hadolint_compat;
 pub mod invocation;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod linter;
+pub mod recommend;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod messages;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
