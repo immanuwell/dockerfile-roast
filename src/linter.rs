@@ -174,6 +174,9 @@ pub fn lint_file_with_context(
     if rule_id_enabled(opts, "DF077") {
         add_copy_ignored_findings(&mut result, path, context, opts);
     }
+    if opts.check_dockerignore && rule_id_enabled(opts, "DF096") {
+        add_dockerignore_coverage_finding(&mut result, path, context, opts);
+    }
     if rule_id_enabled(opts, "DF007") {
         contextualize_copy_all_findings(&mut result, path, context, opts);
     }
@@ -340,6 +343,34 @@ fn add_copy_ignored_findings(
             roast: "That source is ignored before the build starts. Docker cannot copy a file it never received.".into(),
         });
     }
+}
+
+fn add_dockerignore_coverage_finding(
+    result: &mut LintResult,
+    dockerfile: &Path,
+    context: &Path,
+    opts: &LintOptions,
+) {
+    let gaps = match repository::dockerignore_sensitive_gaps(dockerfile, context, opts.engine) {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if gaps.is_empty() {
+        return;
+    }
+    result.findings.push(Finding {
+        rule: "DF096".into(),
+        severity: Severity::Warning,
+        line: 0,
+        column: 0,
+        end_line: 0,
+        end_column: 0,
+        message: format!(".dockerignore is missing protections for: {}", gaps.join(", ")),
+        roast: format!(
+            "Your .dockerignore does not exclude: {}. These patterns can silently ship              secrets into your image if they exist in the build context.",
+            gaps.join(", ")
+        ),
+    });
 }
 
 fn contextualize_copy_all_findings(

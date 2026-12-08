@@ -89,6 +89,10 @@ pub fn categories_for(id: &str) -> &'static [&'static str] {
         "DF076" | "DF077" | "DF078" | "DF079" | "DF082" | "DF084" | "DF085" | "DF086" | "DF087"
         | "DF088" | "DF089" | "DF090" | "DF091" => &["correctness", "reliability"],
         "DF083" => &["correctness", "reproducibility"],
+        "DF092" | "DF096" | "DF099" => &["security"],
+        "DF093" => &["correctness"],
+        "DF094" | "DF097" => &["reproducibility", "supply-chain"],
+        "DF095" | "DF098" => &["performance", "security"],
         _ => &[],
     }
 }
@@ -628,6 +632,54 @@ pub fn all_rules() -> Vec<Rule> {
             severity: Severity::Warning,
             description: "Avoid Hadolint ignore comments",
             func: rule_hadolint_ignore_pragma,
+        },
+        Rule {
+            id: "DF092",
+            severity: Severity::Error,
+            description: "Do not COPY sensitive files into the image",
+            func: rule_sensitive_copy_source,
+        },
+        Rule {
+            id: "DF093",
+            severity: Severity::Error,
+            description: "Package manager does not match the base image OS family",
+            func: rule_pkg_manager_mismatch,
+        },
+        Rule {
+            id: "DF094",
+            severity: Severity::Info,
+            description: "FROM uses a mutable tag without a digest",
+            func: rule_unpinned_from_digest,
+        },
+        Rule {
+            id: "DF095",
+            severity: Severity::Warning,
+            description: "Build tools installed in the runtime/final stage",
+            func: rule_build_tools_in_runtime_stage,
+        },
+        Rule {
+            id: "DF096",
+            severity: Severity::Warning,
+            description: "Sensitive file patterns missing from .dockerignore",
+            func: rule_dockerignore_coverage,
+        },
+        Rule {
+            id: "DF097",
+            severity: Severity::Warning,
+            description: "FROM resolves through build arguments — base image can be overridden at build time",
+            func: rule_from_build_arg,
+        },
+        Rule {
+            id: "DF098",
+            severity: Severity::Info,
+            description: "Static binary in a heavy OS runtime stage — consider FROM scratch or distroless",
+            func: rule_suggest_distroless,
+        },
+        Rule {
+            id: "DF099",
+            severity: Severity::Info,
+            description: "EXPOSE uses a privileged port (< 1024)",
+            func: rule_privileged_expose,
         },
     ]
 }
@@ -5715,6 +5767,512 @@ fn rule_copy_before_install(instrs: &[Instruction], _raw: &str) -> Vec<Finding> 
                 }
             }
             _ => {}
+        }
+    }
+    findings
+}
+
+// ─── DF092: Sensitive COPY source ──────────────────────────────────────────
+
+fn is_sensitive_copy_path(path: &str) -> bool {
+    let clean = path.trim_start_matches("./").trim_end_matches('/');
+    let name = clean.rsplit('/').next().unwrap_or(clean);
+    let lower = name.to_ascii_lowercase();
+    const EXACT: &[&str] = &[
+        ".env", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
+        "credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+        "id_xmss", ".ssh",
+    ];
+    const EXTS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"];
+    const PREFIXES: &[&str] = &[".env.", "secrets.", "credentials."];
+    EXACT.iter().any(|e| lower == *e)
+        || EXTS.iter().any(|e| lower.ends_with(e))
+        || PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn rule_sensitive_copy_source(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for instruction in instrs {
+        if !matches!(instruction.instruction.as_str(), "COPY" | "ADD") {
+            continue;
+        }
+        if instruction.flags.iter().any(|f| f.name.eq_ignore_ascii_case("from")) {
+            continue;
+        }
+        match &instruction.form {
+            InstructionForm::Json(values) => {
+                for source in values.iter().take(values.len().saturating_sub(1)) {
+                    if !source.contains('$') && is_sensitive_copy_path(source) {
+                        findings.push(Finding {
+                            rule: "DF092".into(),
+                            severity: Severity::Error,
+                            line: instruction.span.start.line,
+                            column: instruction.span.start.column,
+                            end_line: instruction.span.end.line,
+                            end_column: instruction.span.end.column,
+                            message: format!(
+                                "'{}' is a sensitive file — credentials must not be baked into the image",
+                                source
+                            ),
+                            roast: "Copying credentials into the image embeds them in every layer, \
+                                    every push, and every pull. Use BuildKit secrets (--secret) or \
+                                    runtime injection instead.".to_string(),
+                        });
+                    }
+                }
+            }
+            _ => {
+                let flag_count = instruction.flags.len();
+                let operands = &instruction.words[flag_count..];
+                for word in operands.iter().take(operands.len().saturating_sub(1)) {
+                    if !word.value.contains('$') && is_sensitive_copy_path(&word.value) {
+                        findings.push(Finding {
+                            rule: "DF092".into(),
+                            severity: Severity::Error,
+                            line: word.span.start.line,
+                            column: word.span.start.column,
+                            end_line: word.span.end.line,
+                            end_column: word.span.end.column,
+                            message: format!(
+                                "'{}' is a sensitive file — credentials must not be baked into the image",
+                                word.value
+                            ),
+                            roast: "Copying credentials into the image embeds them in every layer, \
+                                    every push, and every pull. Use BuildKit secrets (--secret) or \
+                                    runtime injection instead.".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    findings
+}
+
+// ─── DF093: Package manager / OS family mismatch ───────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum OsFamily {
+    Alpine,
+    Debian,
+    Rhel,
+    Unknown,
+}
+
+fn detect_os_family(image: &str) -> OsFamily {
+    let lower = image.to_ascii_lowercase();
+    if lower == "alpine"
+        || lower.starts_with("alpine:")
+        || lower.ends_with(":alpine")
+        || lower.contains("-alpine")
+    {
+        return OsFamily::Alpine;
+    }
+    let path_part = lower.rsplit_once('/').map_or(lower.as_str(), |(_, r)| r);
+    let name = path_part.split([':', '@']).next().unwrap_or(path_part);
+    const DEBIAN_NAMES: &[&str] = &[
+        "debian", "ubuntu", "python", "node", "nodejs", "ruby", "php",
+        "nginx", "redis", "postgres", "postgresql", "mysql", "mariadb",
+        "golang", "rust", "openjdk", "eclipse-temurin", "maven", "gradle",
+        "dotnet", "aspnet", "perl", "swift", "httpd", "tomcat",
+        "rabbitmq", "elasticsearch",
+    ];
+    if DEBIAN_NAMES.contains(&name)
+        || lower.contains("-slim")
+        || lower.contains("-bookworm")
+        || lower.contains("-bullseye")
+        || lower.contains("-buster")
+        || lower.contains("-stretch")
+        || lower.contains("-jammy")
+        || lower.contains("-focal")
+        || lower.contains("-bionic")
+        || lower.contains("-noble")
+    {
+        return OsFamily::Debian;
+    }
+    const RHEL_NAMES: &[&str] = &[
+        "centos", "fedora", "rhel", "amazonlinux", "oraclelinux",
+        "rockylinux", "almalinux",
+    ];
+    if RHEL_NAMES.contains(&name) || lower.contains("/ubi") {
+        return OsFamily::Rhel;
+    }
+    OsFamily::Unknown
+}
+
+fn rule_pkg_manager_mismatch(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let global_args = global_arg_defaults(instrs);
+    let mut stage_families: std::collections::HashMap<String, OsFamily> = Default::default();
+    let mut current_family = OsFamily::Unknown;
+    let apt_re = Regex::new(r"\bapt(?:-get)?\s+(?:install|update|upgrade)\b").unwrap();
+    let apk_re = Regex::new(r"\bapk\s+(?:add|update|upgrade)\b").unwrap();
+    let mut findings = Vec::new();
+
+    for instruction in instrs {
+        if instruction.instruction == "FROM" {
+            let Some(from) = parse_from_arguments(&instruction.arguments) else { continue };
+            current_family = stage_families
+                .get(&from.image.to_ascii_lowercase())
+                .copied()
+                .unwrap_or_else(|| {
+                    let resolved = expand_known_build_args(from.image, &global_args);
+                    let image = resolved.as_deref().unwrap_or(from.image);
+                    if image.contains('$') {
+                        OsFamily::Unknown
+                    } else {
+                        detect_os_family(image)
+                    }
+                });
+            if let Some(alias) = from.alias {
+                stage_families.insert(alias.to_ascii_lowercase(), current_family);
+            }
+            continue;
+        }
+        if instruction.instruction != "RUN" {
+            continue;
+        }
+        let cmd = &instruction.arguments;
+        let (mismatch, msg, suggest): (bool, &str, &str) = match current_family {
+            OsFamily::Alpine if apt_re.is_match(cmd) => (
+                true,
+                "apt-get is not available on Alpine — use 'apk add'",
+                "apk add --no-cache <package>",
+            ),
+            OsFamily::Debian if apk_re.is_match(cmd) => (
+                true,
+                "apk is not available on Debian/Ubuntu — use 'apt-get install'",
+                "apt-get install -y --no-install-recommends <package>",
+            ),
+            OsFamily::Rhel if apt_re.is_match(cmd) => (
+                true,
+                "apt-get is not available on RHEL/CentOS/Fedora — use 'dnf install'",
+                "dnf install -y <package>",
+            ),
+            OsFamily::Rhel if apk_re.is_match(cmd) => (
+                true,
+                "apk is not available on RHEL/CentOS/Fedora — use 'dnf install'",
+                "dnf install -y <package>",
+            ),
+            _ => (false, "", ""),
+        };
+        if mismatch {
+            findings.push(Finding {
+                rule: "DF093".into(),
+                severity: Severity::Error,
+                line: instruction.line,
+                column: 0,
+                end_line: 0,
+                end_column: 0,
+                message: msg.to_string(),
+                roast: format!(
+                    "Wrong package manager for this base image. This command will fail at build time. Try: {suggest}"
+                ),
+            });
+        }
+    }
+    findings
+}
+
+// ─── DF094: Mutable tag without digest ─────────────────────────────────────
+
+fn rule_unpinned_from_digest(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let global_args = global_arg_defaults(instrs);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut findings = Vec::new();
+
+    for instruction in instrs_of(instrs, "FROM") {
+        let Some(from) = parse_from_arguments(&instruction.arguments) else { continue };
+        let resolved = expand_known_build_args(from.image, &global_args);
+        let base = resolved.as_deref().unwrap_or(from.image);
+
+        if base.contains('$') || base.eq_ignore_ascii_case("scratch") {
+            if let Some(alias) = from.alias {
+                stage_aliases.insert(alias.to_ascii_lowercase());
+            }
+            continue;
+        }
+        if stage_aliases.contains(&base.to_ascii_lowercase()) {
+            if let Some(alias) = from.alias {
+                stage_aliases.insert(alias.to_ascii_lowercase());
+            }
+            continue;
+        }
+
+        // Has digest → pinned; uses latest → DF001 already fires
+        if !base.contains('@') && image_has_tag(base) && !image_uses_latest_tag(base) {
+            findings.push(Finding {
+                rule: "DF094".into(),
+                severity: Severity::Info,
+                line: instruction.line,
+                column: 0,
+                end_line: 0,
+                end_column: 0,
+                message: format!(
+                    "'{}' uses a mutable tag — image content can change without warning",
+                    base
+                ),
+                roast: "Tags are mutable. Someone can repush to this tag and your next build \
+                        silently changes. Add a digest pin for reproducible builds: \
+                        image:tag@sha256:<digest>.".to_string(),
+            });
+        }
+
+        if let Some(alias) = from.alias {
+            stage_aliases.insert(alias.to_ascii_lowercase());
+        }
+    }
+    findings
+}
+
+// ─── DF095: Build tools in runtime stage ───────────────────────────────────
+
+fn apt_packages_from_install(cmd: &str) -> Vec<String> {
+    apt_install_commands(cmd)
+        .into_iter()
+        .flat_map(|(tokens, install_index)| {
+            tokens[install_index + 1..]
+                .iter()
+                .filter(|t| !t.starts_with('-') && !t.contains('='))
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn apk_packages_from_install(cmd: &str) -> Vec<String> {
+    cmd.split(['&', '|', ';'])
+        .filter_map(|segment| {
+            let tokens: Vec<&str> = segment.split_whitespace().collect();
+            let apk_pos = tokens.iter().position(|t| *t == "apk")?;
+            let add_pos = tokens[apk_pos + 1..].iter().position(|t| *t == "add")?;
+            let start = apk_pos + 1 + add_pos + 1;
+            Some(
+                tokens[start..]
+                    .iter()
+                    .filter(|t| !t.starts_with('-'))
+                    .map(|t| t.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+fn yum_packages_from_install(cmd: &str) -> Vec<String> {
+    cmd.split(['&', '|', ';'])
+        .filter_map(|segment| {
+            let tokens: Vec<&str> = segment.split_whitespace().collect();
+            let mgr_pos = tokens
+                .iter()
+                .position(|t| matches!(*t, "yum" | "dnf" | "microdnf" | "tdnf"))?;
+            let install_pos = tokens[mgr_pos + 1..].iter().position(|t| *t == "install")?;
+            let start = mgr_pos + 1 + install_pos + 1;
+            Some(
+                tokens[start..]
+                    .iter()
+                    .filter(|t| !t.starts_with('-') && !t.contains('@'))
+                    .map(|t| t.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+fn first_build_tool(cmd: &str) -> Option<String> {
+    const BUILD_TOOLS: &[&str] = &[
+        "gcc", "g++", "make", "cmake", "build-essential", "autoconf",
+        "automake", "libtool", "pkg-config", "python3-dev", "python-dev",
+        "python3-devel", "python-devel", "libffi-dev", "libssl-dev",
+        "libc6-dev", "linux-headers", "rustc", "default-jdk", "dotnet-sdk",
+    ];
+    let packages: Vec<String> = apt_packages_from_install(cmd)
+        .into_iter()
+        .chain(apk_packages_from_install(cmd))
+        .chain(yum_packages_from_install(cmd))
+        .collect();
+    packages.into_iter().find(|pkg| {
+        let lower = pkg.to_ascii_lowercase();
+        BUILD_TOOLS.iter().any(|tool| {
+            lower == *tool
+                || (lower.starts_with(tool)
+                    && lower.as_bytes().get(tool.len()) == Some(&b'-'))
+        })
+    })
+}
+
+fn rule_build_tools_in_runtime_stage(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let froms = instrs_of(instrs, "FROM");
+    if froms.len() <= 1 {
+        return vec![];
+    }
+    let last_stage = froms.len() - 1;
+    let stage_indices = instruction_stage_indices(instrs);
+    let mut findings = Vec::new();
+
+    for (instruction, stage) in instrs.iter().zip(&stage_indices) {
+        let Some(s) = stage else { continue };
+        if *s != last_stage || instruction.instruction != "RUN" {
+            continue;
+        }
+        if let Some(tool) = first_build_tool(&instruction.arguments) {
+            findings.push(Finding {
+                rule: "DF095".into(),
+                severity: Severity::Warning,
+                line: instruction.line,
+                column: 0,
+                end_line: 0,
+                end_column: 0,
+                message: format!(
+                    "Build tool '{}' installed in the runtime/final stage — move it to a build stage",
+                    tool
+                ),
+                roast: format!(
+                    "'{}' is a build-time dependency. It has no business in your runtime image. \
+                     Compile in a dedicated build stage and COPY just the artifact out.",
+                    tool
+                ),
+            });
+        }
+    }
+    findings
+}
+
+// ─── DF096: .dockerignore coverage (emitted by linter.rs) ──────────────────
+
+fn rule_dockerignore_coverage(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
+}
+
+// ─── DF097: Mutable ARG-based FROM ─────────────────────────────────────────
+
+fn rule_from_build_arg(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let global_args = global_arg_defaults(instrs);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut findings = Vec::new();
+
+    for instruction in instrs_of(instrs, "FROM") {
+        let Some(from) = parse_from_arguments(&instruction.arguments) else { continue };
+        let image = from.image;
+
+        if !image.contains('$') {
+            if let Some(alias) = from.alias {
+                stage_aliases.insert(alias.to_ascii_lowercase());
+            }
+            continue;
+        }
+        if stage_aliases.contains(&image.to_ascii_lowercase()) {
+            if let Some(alias) = from.alias {
+                stage_aliases.insert(alias.to_ascii_lowercase());
+            }
+            continue;
+        }
+
+        if let Some(resolved) = expand_known_build_args(image, &global_args) {
+            if !resolved.contains('$') && !resolved.contains('@') && image_has_tag(&resolved) && !image_uses_latest_tag(&resolved) {
+                findings.push(Finding {
+                    rule: "DF097".into(),
+                    severity: Severity::Warning,
+                    line: instruction.line,
+                    column: 0,
+                    end_line: 0,
+                    end_column: 0,
+                    message: format!(
+                        "FROM '{}' resolves to '{}' via build arguments — base image can be overridden at build time",
+                        image, resolved
+                    ),
+                    roast: "Build arguments in FROM let anyone with docker build access replace your base image. \
+                            If supply-chain integrity matters, pin to a digest in the ARG default value.".to_string(),
+                });
+            }
+        }
+
+        if let Some(alias) = from.alias {
+            stage_aliases.insert(alias.to_ascii_lowercase());
+        }
+    }
+    findings
+}
+
+// ─── DF098: Distroless/scratch suggestion ──────────────────────────────────
+
+fn rule_suggest_distroless(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let froms = instrs_of(instrs, "FROM");
+    if froms.len() <= 1 {
+        return vec![];
+    }
+    let Some(final_from) = froms.last() else { return vec![]; };
+    let Some(final_args) = parse_from_arguments(&final_from.arguments) else { return vec![]; };
+    let final_lower = final_args.image.to_ascii_lowercase();
+
+    if final_lower == "scratch" || final_lower.contains("distroless") {
+        return vec![];
+    }
+
+    let build_language = froms[..froms.len() - 1].iter().find_map(|from| {
+        let Some(args) = parse_from_arguments(&from.arguments) else { return None };
+        let img = args.image.to_ascii_lowercase();
+        if img == "golang" || img.starts_with("golang:") { return Some("Go"); }
+        if img == "rust" || img.starts_with("rust:") { return Some("Rust"); }
+        None
+    });
+    let Some(language) = build_language else { return vec![]; };
+
+    // Only suggest when the final stage needs no package manager (no RUN commands)
+    let stage_indices = instruction_stage_indices(instrs);
+    let last_stage = froms.len() - 1;
+    let final_stage_has_run = instrs.iter().zip(&stage_indices).any(|(instr, stage)| {
+        stage.is_some_and(|s| s == last_stage) && instr.instruction == "RUN"
+    });
+    if final_stage_has_run {
+        return vec![];
+    }
+
+    vec![Finding {
+        rule: "DF098".into(),
+        severity: Severity::Info,
+        line: final_from.line,
+        column: 0,
+        end_line: 0,
+        end_column: 0,
+        message: format!(
+            "{language} binary compiled in a build stage — the final stage can use \
+             'FROM scratch' or 'FROM gcr.io/distroless/static-debian12' instead of a full OS"
+        ),
+        roast: format!(
+            "{language} binaries are statically linked by default. The final stage doesn't need \
+             an OS. 'FROM scratch' or 'FROM gcr.io/distroless/static-debian12' would give you \
+             a much smaller and far less exploitable image."
+        ),
+    }]
+}
+
+// ─── DF099: Privileged EXPOSE port ─────────────────────────────────────────
+
+fn rule_privileged_expose(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for instruction in instrs_of(instrs, "EXPOSE") {
+        for port_spec in instruction.arguments.split_whitespace() {
+            let port_str = port_spec.split(['-', '/']).next().unwrap_or(port_spec);
+            let Ok(port) = port_str.parse::<u32>() else { continue };
+            if port > 0 && port < 1024 {
+                findings.push(Finding {
+                    rule: "DF099".into(),
+                    severity: Severity::Info,
+                    line: instruction.line,
+                    column: 0,
+                    end_line: 0,
+                    end_column: 0,
+                    message: format!(
+                        "EXPOSE {port} uses a privileged port — requires root or CAP_NET_BIND_SERVICE to bind"
+                    ),
+                    roast: format!(
+                        "Port {port} is privileged (< 1024). Binding it requires root or \
+                         CAP_NET_BIND_SERVICE, which undermines your non-root USER. \
+                         Use an unprivileged port (>= 1024) with a reverse proxy."
+                    ),
+                });
+            }
         }
     }
     findings
