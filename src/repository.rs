@@ -1388,6 +1388,51 @@ fn relative_to_current_directory(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+
+/// Return sensitive file categories missing from the effective .dockerignore.
+/// Returns an empty vec when the file excludes everything (catch-all pattern)
+/// or when there is no effective ignore file.
+pub fn dockerignore_sensitive_gaps(
+    dockerfile: &std::path::Path,
+    context: &std::path::Path,
+    engine: ContainerEngine,
+) -> std::io::Result<Vec<&'static str>> {
+    let Some(ignorefile) = effective_ignorefile(dockerfile, context, engine) else {
+        return Ok(vec![]);
+    };
+    let content = std::fs::read_to_string(&ignorefile)?;
+    if context_root_excluded(&content) {
+        return Ok(vec![]);
+    }
+    Ok(sensitive_gaps_in_content(&content))
+}
+
+fn sensitive_gaps_in_content(content: &str) -> Vec<&'static str> {
+    let lines: std::collections::HashSet<String> = content
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let has_any = |patterns: &[&str]| patterns.iter().any(|p| lines.contains(*p));
+    let mut missing = Vec::new();
+    if !has_any(&[".env", ".env*", ".env.*", "**/.env", "**/.env.*"]) {
+        missing.push(".env");
+    }
+    if !has_any(&[".git", ".git/", "**/.git", "**/.git/"]) {
+        missing.push(".git");
+    }
+    if !has_any(&["*.pem", "**/*.pem"]) {
+        missing.push("*.pem");
+    }
+    if !has_any(&["*.key", "**/*.key"]) {
+        missing.push("*.key");
+    }
+    if !has_any(&["id_rsa", "**/id_rsa", ".ssh", ".ssh/"]) {
+        missing.push("id_rsa / id_ed25519");
+    }
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

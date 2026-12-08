@@ -2255,3 +2255,87 @@ fn parallel_batch_json_output_is_deterministic() {
         "parallel batch output should be byte-identical across runs"
     );
 }
+
+// ─── DF096: .dockerignore sensitive pattern gaps ─────────────────────────────
+
+#[test]
+fn df096_fires_when_dockerignore_missing_env_pattern() {
+    let root = policy_fixture("df096-missing-env");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.19\nCOPY . /app\nCMD [\"app\"]\n").unwrap();
+    std::fs::write(root.join(".dockerignore"), "node_modules/\n*.log\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF096",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = result["findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "DF096 should fire when .env is missing from .dockerignore");
+    assert_eq!(findings[0]["rule"], "DF096");
+    let msg = findings[0]["message"].as_str().unwrap();
+    assert!(msg.contains(".env"), "message should mention .env, got: {msg}");
+}
+
+#[test]
+fn df096_clear_when_dockerignore_covers_all_sensitive_patterns() {
+    let root = policy_fixture("df096-covered");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.19\nCOPY . /app\nCMD [\"app\"]\n").unwrap();
+    std::fs::write(
+        root.join(".dockerignore"),
+        ".env\n.git\n*.pem\n*.key\nid_rsa\n",
+    ).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF096",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF096 should not fire when all sensitive patterns are covered"
+    );
+}
+
+#[test]
+fn df096_clear_when_no_dockerignore() {
+    // No .dockerignore at all — DF033 handles that; DF096 should not fire
+    let root = policy_fixture("df096-no-ignorefile");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.19\nCOPY . /app\nCMD [\"app\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF096",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF096 should not fire when .dockerignore is absent (DF033 handles that)"
+    );
+}

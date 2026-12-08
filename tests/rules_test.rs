@@ -2963,3 +2963,336 @@ fn broad_advisory_rules_are_info_severity() {
         assert_eq!(finding(&lint(dockerfile), rule).severity, Severity::Info);
     }
 }
+
+// ─── DF092: Sensitive COPY source ───────────────────────────────────────────
+
+#[test]
+fn df092_fires_on_env_file() {
+    let df = "FROM alpine:3.19\nCOPY .env /app/.env\nCMD [\"app\"]\n";
+    assert!(has_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_fires_on_private_key() {
+    let df = "FROM alpine:3.19\nCOPY id_rsa /root/.ssh/id_rsa\nCMD [\"app\"]\n";
+    assert!(has_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_fires_on_pem_file() {
+    let df = "FROM alpine:3.19\nCOPY server.pem /certs/\nCMD [\"app\"]\n";
+    assert!(has_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_fires_on_credentials_json() {
+    let df = "FROM alpine:3.19\nCOPY credentials.json /app/\nCMD [\"app\"]\n";
+    assert!(has_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_fires_on_secrets_prefix() {
+    let df = "FROM alpine:3.19\nCOPY secrets.yaml /app/\nCMD [\"app\"]\n";
+    assert!(has_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_clear_on_safe_file() {
+    let df = "FROM alpine:3.19\nCOPY app.js /app/\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_clear_on_from_stage_copy() {
+    // --from=builder skips the check (source is another stage, not build context)
+    let df = "FROM golang:1.22 AS builder\nRUN go build -o /app .\nFROM alpine:3.19\nCOPY --from=builder .env /app/\nCMD [\"/app\"]\n";
+    assert!(no_rule(&lint(df), "DF092"));
+}
+
+#[test]
+fn df092_clear_on_variable_source() {
+    let df = "FROM alpine:3.19\nCOPY ${ENV_FILE} /app/\nCMD [\"app\"]\n";
+    assert!(no_rule(&lint(df), "DF092"));
+}
+
+// ─── DF093: Package manager mismatch ────────────────────────────────────────
+
+#[test]
+fn df093_fires_apt_on_alpine() {
+    let df = "FROM python:3.12-alpine\nRUN apt-get install -y gcc\nCMD [\"python\"]\n";
+    assert!(has_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_fires_apk_on_debian() {
+    let df = "FROM ubuntu:22.04\nRUN apk add gcc\nCMD [\"bash\"]\n";
+    assert!(has_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_fires_apt_on_rhel() {
+    let df = "FROM centos:8\nRUN apt-get install -y gcc\nCMD [\"bash\"]\n";
+    assert!(has_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_fires_apk_on_rhel() {
+    let df = "FROM fedora:38\nRUN apk add gcc\nCMD [\"bash\"]\n";
+    assert!(has_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_clear_apk_on_alpine() {
+    let df = "FROM node:18-alpine\nRUN apk add --no-cache gcc\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_clear_apt_on_debian() {
+    let df = "FROM ubuntu:22.04\nRUN apt-get install -y curl\nCMD [\"bash\"]\n";
+    assert!(no_rule(&lint(df), "DF093"));
+}
+
+#[test]
+fn df093_clear_on_unknown_base() {
+    let df = "FROM myregistry.example.com/myimage:1.0\nRUN apt-get install -y curl\nCMD [\"bash\"]\n";
+    assert!(no_rule(&lint(df), "DF093"));
+}
+
+// ─── DF094: Mutable tag without digest ──────────────────────────────────────
+
+#[test]
+fn df094_fires_on_pinned_version_no_digest() {
+    let df = "FROM node:18\nCMD [\"node\"]\n";
+    assert!(has_rule(&lint(df), "DF094"));
+}
+
+#[test]
+fn df094_fires_on_alpine_version() {
+    let df = "FROM alpine:3.19\nCMD [\"sh\"]\n";
+    assert!(has_rule(&lint(df), "DF094"));
+}
+
+#[test]
+fn df094_clear_on_digest_pinned() {
+    let df = "FROM node:18@sha256:abc123def456\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF094"));
+}
+
+#[test]
+fn df094_clear_on_latest_tag() {
+    // DF001 handles latest; DF094 should not double-fire
+    let df = "FROM node:latest\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF094"));
+}
+
+#[test]
+fn df094_clear_on_scratch() {
+    let df = "FROM scratch\nCOPY app /app\nCMD [\"/app\"]\n";
+    assert!(no_rule(&lint(df), "DF094"));
+}
+
+#[test]
+fn df094_clear_on_stage_reference() {
+    let df = "FROM node:18 AS base\nFROM base\nCMD [\"node\"]\n";
+    // second FROM references a stage, not an image
+    let findings = lint(df);
+    let df094: Vec<_> = findings.iter().filter(|f| f.rule == "DF094").collect();
+    // only the first FROM fires, not the stage reference
+    assert_eq!(df094.len(), 1);
+}
+
+// ─── DF095: Build tools in runtime stage ────────────────────────────────────
+
+#[test]
+fn df095_fires_on_gcc_in_final_stage() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM ubuntu:22.04
+RUN apt-get install -y gcc
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(has_rule(&lint(df), "DF095"));
+}
+
+#[test]
+fn df095_fires_on_cmake_in_final_stage() {
+    let df = "\
+FROM node:18 AS builder
+RUN npm ci
+FROM ubuntu:22.04
+RUN apt-get install -y cmake
+CMD [\"app\"]
+";
+    assert!(has_rule(&lint(df), "DF095"));
+}
+
+#[test]
+fn df095_fires_on_apk_build_essential_in_final() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM alpine:3.19
+RUN apk add build-essential
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(has_rule(&lint(df), "DF095"));
+}
+
+#[test]
+fn df095_clear_on_gcc_in_build_stage() {
+    let df = "\
+FROM ubuntu:22.04 AS builder
+RUN apt-get install -y gcc
+RUN gcc -o /app app.c
+FROM alpine:3.19
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(no_rule(&lint(df), "DF095"));
+}
+
+#[test]
+fn df095_clear_on_single_stage() {
+    // DF011 (build tools in image) handles single-stage; DF095 only checks multi-stage
+    let df = "FROM ubuntu:22.04\nRUN apt-get install -y gcc\nCMD [\"bash\"]\n";
+    assert!(no_rule(&lint(df), "DF095"));
+}
+
+// ─── DF097: ARG-based FROM with mutable tag default ─────────────────────────
+
+#[test]
+fn df097_fires_on_arg_version_no_digest() {
+    let df = "ARG VERSION=18\nFROM node:${VERSION}\nCMD [\"node\"]\n";
+    assert!(has_rule(&lint(df), "DF097"));
+}
+
+#[test]
+fn df097_fires_on_arg_full_image_no_digest() {
+    let df = "ARG BASE=node:18\nFROM ${BASE}\nCMD [\"node\"]\n";
+    assert!(has_rule(&lint(df), "DF097"));
+}
+
+#[test]
+fn df097_clear_on_digest_in_default() {
+    let df = "ARG BASE=node:18@sha256:abc123\nFROM ${BASE}\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF097"));
+}
+
+#[test]
+fn df097_clear_on_no_default() {
+    // No default — externally set at build time, can't verify statically
+    let df = "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nCMD [\"app\"]\n";
+    assert!(no_rule(&lint(df), "DF097"));
+}
+
+// ─── DF098: Distroless/scratch suggestion ───────────────────────────────────
+
+#[test]
+fn df098_fires_on_go_binary_in_full_os() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM ubuntu:22.04
+COPY --from=builder /app /app
+ENTRYPOINT [\"/app\"]
+";
+    assert!(has_rule(&lint(df), "DF098"));
+}
+
+#[test]
+fn df098_fires_on_rust_binary_in_full_os() {
+    let df = "\
+FROM rust:1.75 AS builder
+RUN cargo build --release
+FROM debian:bookworm-slim
+COPY --from=builder /target/release/app /app
+CMD [\"/app\"]
+";
+    assert!(has_rule(&lint(df), "DF098"));
+}
+
+#[test]
+fn df098_clear_on_scratch_final_stage() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM scratch
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(no_rule(&lint(df), "DF098"));
+}
+
+#[test]
+fn df098_clear_on_distroless_final_stage() {
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM gcr.io/distroless/static-debian12
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(no_rule(&lint(df), "DF098"));
+}
+
+#[test]
+fn df098_clear_when_final_stage_has_run() {
+    // Final stage installs packages — needs a full OS
+    let df = "\
+FROM golang:1.22 AS builder
+RUN go build -o /app .
+FROM ubuntu:22.04
+RUN apt-get install -y libssl1.1
+COPY --from=builder /app /app
+CMD [\"/app\"]
+";
+    assert!(no_rule(&lint(df), "DF098"));
+}
+
+#[test]
+fn df098_clear_on_single_stage() {
+    let df = "FROM golang:1.22\nRUN go build -o /app .\nCMD [\"/app\"]\n";
+    assert!(no_rule(&lint(df), "DF098"));
+}
+
+// ─── DF099: Privileged EXPOSE port ──────────────────────────────────────────
+
+#[test]
+fn df099_fires_on_port_80() {
+    let df = "FROM nginx:1.25\nEXPOSE 80\nCMD [\"nginx\"]\n";
+    assert!(has_rule(&lint(df), "DF099"));
+}
+
+#[test]
+fn df099_fires_on_port_443() {
+    let df = "FROM nginx:1.25\nEXPOSE 443/tcp\nCMD [\"nginx\"]\n";
+    assert!(has_rule(&lint(df), "DF099"));
+}
+
+#[test]
+fn df099_fires_on_port_22() {
+    let df = "FROM ubuntu:22.04\nEXPOSE 22\nCMD [\"sshd\"]\n";
+    assert!(has_rule(&lint(df), "DF099"));
+}
+
+#[test]
+fn df099_clear_on_port_8080() {
+    let df = "FROM node:18\nEXPOSE 8080\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF099"));
+}
+
+#[test]
+fn df099_clear_on_port_1024() {
+    let df = "FROM node:18\nEXPOSE 1024\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF099"));
+}
+
+#[test]
+fn df099_clear_on_high_ports() {
+    let df = "FROM node:18\nEXPOSE 3000 5432 6379\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF099"));
+}
