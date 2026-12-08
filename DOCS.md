@@ -12,6 +12,7 @@ Use this guide as a quick reference. Every section favors copy-paste examples ov
 - [Command line reference](#command-line-reference)
 - [Repository discovery](#repository-discovery)
 - [Effective build invocations](#effective-build-invocations)
+- [Optional checks](#optional-checks)
 - [Configuration](#configuration)
 - [Hadolint replacement mode](#hadolint-replacement-mode)
 - [Custom messages](#custom-messages)
@@ -331,6 +332,8 @@ printf 'FROM alpine:latest\n' | droast -
 | `--only IDS` | Run only comma-separated rule IDs |
 | `--no-roast` | Show technical messages only |
 | `--check-ignorefile BOOL` | Enable or disable effective build-context ignore-file checks (`--check-dockerignore` remains an alias) |
+| `--check-eol` | Query endoflife.date for end-of-life base images (DF100); requires network access |
+| `--security` | Scan base images for CVEs with Trivy (DF101); requires Trivy on PATH |
 | `--engine NAME` | Build-context conventions: `docker` (default) or `podman` |
 | `--no-fail` | Always exit successfully after linting |
 | `--list-rules` | Print the available rules |
@@ -501,6 +504,48 @@ Disable the check for an unusual workflow:
 droast --check-ignorefile false .
 ```
 
+## Optional checks
+
+Two flags activate checks that need network access or an external tool. Both are off by default and not configurable via `droast.toml`.
+
+### EOL detection
+
+`--check-eol` queries [endoflife.date](https://endoflife.date) for each unique base image in the Dockerfile. If the version is past its support window, droast reports DF100.
+
+```bash
+droast --check-eol Dockerfile
+```
+
+Supported image families: alpine, debian, ubuntu, node (also nodejs), python, go (from `golang`), nginx, postgres (also postgresql), mysql, redis, openjdk, ruby, php, and perl. Images with no recognized name or no version tag are skipped. `latest` and `edge` tags are also skipped.
+
+A 10-second timeout applies per request. Network errors are silently skipped.
+
+### Trivy scanning
+
+`--security` runs `trivy image --format json --quiet --no-progress <image>` for each unique external base image. CVE counts are reported as DF101.
+
+```bash
+droast --security Dockerfile
+```
+
+Severity mapping:
+
+| Worst CVE severity | DF101 severity |
+|---|---|
+| CRITICAL | error |
+| HIGH | warning |
+| MEDIUM or LOW only | info |
+
+If Trivy is not on PATH or if the image pull fails, droast skips that image without producing an error. Stage aliases and `scratch` are never passed to Trivy.
+
+### Using both together
+
+```bash
+droast --check-eol --security Dockerfile
+```
+
+Both flags work with any other droast option, including `--only`, `--skip`, `--no-fail`, and all output formats.
+
 ## Configuration
 
 Configuration is optional. The file name is `droast.toml`.
@@ -639,7 +684,7 @@ droast --config .droast/team.toml .
 
 ### CLI-only controls
 
-`--only` and `--check-ignorefile` are CLI-only. They are not TOML keys.
+`--only`, `--check-ignorefile`, `--check-eol`, and `--security` are CLI-only. They are not TOML keys.
 
 ### Per-rule severity overrides
 
@@ -2317,7 +2362,7 @@ let instructions = parse("FROM alpine:3.20\n");
 
 ## Rule catalog
 
-Run `droast --list-rules` for the authoritative list in the installed version. This catalog describes all 75 current rules.
+Run `droast --list-rules` for the authoritative list in the installed version. This catalog describes all 99 current rules.
 
 ### Docker build-check compatibility
 
@@ -2425,6 +2470,25 @@ Run `droast --list-rules` for the authoritative list in the installed version. T
 | DF074 | error | Require final-stage labels to match configured policy |
 | DF075 | info | Lint `Containerfile.in` after Podman CPP preprocessing |
 
+### Style and consistency
+
+| Rule | Severity | Check |
+|---|---|---|
+| DF076 | warning | Use a consistent casing style for Dockerfile instructions |
+| DF077 | error | Do not `COPY` or `ADD` files excluded from the build context |
+| DF078 | warning | Use lowercase protocol names in `EXPOSE` |
+| DF079 | warning | Match `AS` casing to `FROM` in multi-stage builds |
+| DF082 | info | Use `key=value` syntax for `ENV` and `LABEL` |
+| DF083 | warning | Do not set `FROM --platform` to the default target platform |
+| DF084 | warning | Avoid reserved Dockerfile stage names |
+| DF085 | warning | Use lowercase multi-stage build names |
+| DF086 | error | Declare `ARG` variables used by `FROM` before the first `FROM` |
+| DF087 | error | Declare Dockerfile variables before using them |
+| DF088 | error | Use valid characters in `LABEL` keys |
+| DF089 | warning | Do not copy an entire filesystem from another stage |
+| DF090 | warning | Use `SHELL` instead of replacing `/bin/sh` |
+| DF091 | warning | Avoid Hadolint ignore comments |
+
 ### Syntax
 
 | Rule | Severity | Check |
@@ -2432,6 +2496,21 @@ Run `droast --list-rules` for the authoritative list in the installed version. T
 | DF037 | error | Begin with `FROM`, global `ARG`, or a comment |
 | DF071 | error | Keep Dockerfile syntax valid |
 | DF072 | error | Require valid and governed suppression directives |
+
+### Security and supply-chain
+
+| Rule | Severity | Check |
+|---|---|---|
+| DF092 | error | Do not `COPY` sensitive files (`.env`, private keys, certs) into the image |
+| DF093 | error | Package manager must match the base image OS family |
+| DF094 | info | Pin `FROM` tags to a digest for reproducible builds |
+| DF095 | warning | Build tools installed in the final/runtime stage |
+| DF096 | warning | Sensitive file patterns missing from `.dockerignore` |
+| DF097 | warning | `FROM` resolves through a build argument; base image can be overridden at build time |
+| DF098 | info | Static binary in a heavy OS runtime stage; consider `FROM scratch` or distroless |
+| DF099 | info | `EXPOSE` uses a privileged port below 1024 |
+| DF100 | warning | Base image is end-of-life (requires `--check-eol`) |
+| DF101 | warning/error | Trivy found CVEs in a base image (requires `--security`) |
 
 ## Adoption recipes
 

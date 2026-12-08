@@ -231,6 +231,25 @@ droast invocations --format json .
 
 Values retain their definition and environment provenance. Missing substitutions remain explicitly `unresolved`; sensitive build arguments are `redacted` without retaining their value. Compose `.env` values have lower precedence than the process environment. Bake inheritance cycles and conflicting parent definitions are reported. The versioned JSON contract is [`schemas/droast-build-invocations-v1.schema.json`](schemas/droast-build-invocations-v1.schema.json).
 
+## optional checks
+
+by default, droast only uses static analysis and nothing leaves the machine. two opt-in flags add more:
+
+**EOL detection** (`--check-eol`) queries [endoflife.date](https://endoflife.date) for each base image's version. if it's past its support window, you get a DF100 warning. covers node, python, go, alpine, ubuntu, debian, nginx, postgres, mysql, redis, openjdk, ruby, php, and perl.
+
+```bash
+droast --check-eol Dockerfile
+```
+
+**Trivy scanning** (`--security`) runs `trivy image` for each base image and reports CVEs as DF101. requires [Trivy](https://aquasecurity.github.io/trivy/) on your PATH. if Trivy isn't there or the pull fails, droast skips it without crashing.
+
+```bash
+droast --security Dockerfile
+droast --check-eol --security Dockerfile
+```
+
+see [optional checks](DOCS.md#optional-checks) in the docs.
+
 ## configuration
 
 droast works out of the box with zero configuration. for teams that want to commit project-level defaults, drop a `droast.toml` in the repo root:
@@ -603,8 +622,14 @@ the greatest hits:
 | DF057 | pipe in RUN without `set -o pipefail` |
 | DF059 | `apt` used instead of `apt-get` in scripts |
 | DF063 | COPY to relative path with no WORKDIR set |
+| DF092 | COPY of .env or private keys directly into the image |
+| DF093 | apt-get on alpine (or apk on ubuntu) |
+| DF094 | base image tag with no digest pin |
+| DF095 | gcc/make installed in the final stage |
+| DF096 | .dockerignore missing coverage for .env or *.pem files |
+| DF100 | base image past its end-of-life date |
 
-rule categories: base images · security · package managers · layer hygiene · instruction quality · service quality · python/node specifics
+rule categories: base images · security · supply-chain · package managers · layer hygiene · instruction quality · service quality · python/node specifics
 
 ## exit codes
 
