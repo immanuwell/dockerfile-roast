@@ -465,11 +465,11 @@ droast completion fish | source
 
 ## what it catches
 
-<p data-droast-rule-count>89 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
+<p data-droast-rule-count>97 rules, ngl thats a lot. run <code>droast --list-rules</code> for the full breakdown.</p>
 
 <!-- BEGIN RULES -->
 <details>
-<summary data-droast-rule-count>all 89 rules</summary>
+<summary data-droast-rule-count>all 97 rules</summary>
 
 ```
 
@@ -566,6 +566,14 @@ droast completion fish | source
   DF089    WARN     correctness,reliability            Do not copy an entire filesystem from another stage
   DF090    WARN     correctness,reliability            Use SHELL instead of replacing /bin/sh
   DF091    WARN     correctness,reliability            Avoid Hadolint ignore comments
+  DF092    ERROR    security                           Do not COPY sensitive files into the image
+  DF093    ERROR    correctness                        Package manager does not match the base image OS family
+  DF094    INFO     reproducibility,supply-chain       FROM uses a mutable tag without a digest
+  DF095    WARN     performance,security               Build tools installed in the runtime/final stage
+  DF096    WARN     security                           Sensitive file patterns missing from .dockerignore
+  DF097    WARN     reproducibility,supply-chain       FROM resolves through build arguments — base image can be overridden at build time
+  DF098    INFO     performance,security               Static binary in a heavy OS runtime stage — consider FROM scratch or distroless
+  DF099    INFO     security                           EXPOSE uses a privileged port (< 1024)
 
   Use --skip DF001,DF002 to suppress specific rules.
   Use --min-severity warning to hide INFO findings.
