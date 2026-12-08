@@ -13,6 +13,7 @@ Use this guide as a quick reference. Every section favors copy-paste examples ov
 - [Repository discovery](#repository-discovery)
 - [Effective build invocations](#effective-build-invocations)
 - [Optional checks](#optional-checks)
+- [droast recommend](#droast-recommend)
 - [Configuration](#configuration)
 - [Hadolint replacement mode](#hadolint-replacement-mode)
 - [Custom messages](#custom-messages)
@@ -333,7 +334,11 @@ printf 'FROM alpine:latest\n' | droast -
 | `--no-roast` | Show technical messages only |
 | `--check-ignorefile BOOL` | Enable or disable effective build-context ignore-file checks (`--check-dockerignore` remains an alias) |
 | `--check-eol` | Query endoflife.date for end-of-life base images (DF100); requires network access |
-| `--security` | Scan base images for CVEs with Trivy (DF101); requires Trivy on PATH |
+| `--security` | Scan base images for CVEs (DF101); requires Trivy or Grype on PATH |
+| `--security-backend NAME` | Scanner to use: `auto` (default), `trivy`, or `grype` |
+| `--check-stale` | Check Docker Hub push date for unmaintained images (DF102); requires network |
+| `--check-fresh-digest` | Check if pinned digests match current registry manifests (DF103); requires network |
+| `--verify-signatures` | Verify base image Sigstore signatures with cosign (DF104); requires cosign |
 | `--engine NAME` | Build-context conventions: `docker` (default) or `podman` |
 | `--no-fail` | Always exit successfully after linting |
 | `--list-rules` | Print the available rules |
@@ -506,7 +511,7 @@ droast --check-ignorefile false .
 
 ## Optional checks
 
-Two flags activate checks that need network access or an external tool. Both are off by default and not configurable via `droast.toml`.
+These flags activate checks that need network access or external tools. All are off by default and not configurable via `droast.toml`.
 
 ### EOL detection
 
@@ -520,9 +525,13 @@ Supported image families: alpine, debian, ubuntu, node (also nodejs), python, go
 
 A 10-second timeout applies per request. Network errors are silently skipped.
 
-### Trivy scanning
+### CVE scanning
 
-`--security` runs `trivy image --format json --quiet --no-progress <image>` for each unique external base image. CVE counts are reported as DF101.
+`--security` runs a vulnerability scanner for each unique external base image. CVE findings are reported as DF101, with context for each image:
+
+- **build stage vs. runtime stage**: a critical CVE in `golang:builder` is a supply-chain risk; in the final stage it's a deployed vulnerability. the finding message names which stage it is.
+- **fixable counts**: the message shows how many CVEs have a fix available, e.g. `3 critical (2 fixable), 11 high`.
+- **CISA KEV**: CVE IDs are cross-referenced against the [CISA Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog. any matches are appended to the finding, e.g. `; 1 in CISA KEV`. the catalog is downloaded once per run and cached in memory.
 
 ```bash
 droast --security Dockerfile
@@ -536,15 +545,74 @@ Severity mapping:
 | HIGH | warning |
 | MEDIUM or LOW only | info |
 
-If Trivy is not on PATH or if the image pull fails, droast skips that image without producing an error. Stage aliases and `scratch` are never passed to Trivy.
-
-### Using both together
+**Backends:** by default droast uses [Trivy](https://aquasecurity.github.io/trivy/). use `--security-backend grype` to run [Grype](https://github.com/anchore/grype) instead, or `--security-backend auto` to try whichever is on PATH (Trivy first).
 
 ```bash
-droast --check-eol --security Dockerfile
+droast --security --security-backend grype Dockerfile
+droast --security --security-backend auto Dockerfile
 ```
 
-Both flags work with any other droast option, including `--only`, `--skip`, `--no-fail`, and all output formats.
+If the scanner is not on PATH or if the image pull fails, droast skips that image without an error. Stage aliases and `scratch` are never scanned.
+
+### Staleness detection
+
+`--check-stale` queries the Docker Hub v2 API for each base image's last push date. if the image hasn't been updated in over 180 days, droast reports DF102.
+
+```bash
+droast --check-stale Dockerfile
+```
+
+Only Docker Hub images are checked (images with no registry prefix, or with `docker.io/`). Images on `gcr.io`, `ghcr.io`, and other registries are skipped. Network errors are silently skipped.
+
+### Digest freshness
+
+`--check-fresh-digest` checks whether a digest-pinned image reference still matches the tag's current manifest in the registry.
+
+```bash
+droast --check-fresh-digest Dockerfile
+```
+
+Only applies to `FROM` lines with an explicit digest, e.g. `FROM node:22@sha256:abc...`. if the current manifest for `node:22` has a different digest, droast reports DF103.
+
+Only Docker Hub images are checked. The OCI registry API is used (Bearer auth flow). Rate limit errors are silently skipped.
+
+### Signature verification
+
+`--verify-signatures` runs `cosign verify` on each base image and reports DF104 if no Sigstore signature is found.
+
+```bash
+droast --verify-signatures Dockerfile
+```
+
+If `cosign` is not on PATH, the check is silently skipped for that image. The finding is `info` severity since most public images are not yet signed via Sigstore.
+
+### Combining checks
+
+All optional checks can be combined freely:
+
+```bash
+droast --check-eol --security --check-stale Dockerfile
+droast --check-eol --security --check-fresh-digest --verify-signatures Dockerfile
+```
+
+All flags work with `--only`, `--skip`, `--no-fail`, and all output formats.
+
+## droast recommend
+
+`droast recommend <file>` does static analysis on a Dockerfile and suggests lighter or more secure base image variants for each stage.
+
+```bash
+droast recommend Dockerfile
+droast recommend services/api/Dockerfile
+```
+
+For each `FROM` line with an external image, it shows alternatives from the same image family (slim, alpine, distroless, scratch) and flags which ones are incompatible with the stage's contents:
+
+- if the stage uses `apt-get`, Alpine variants are marked as needing extra setup
+- if the stage has `RUN` instructions, distroless is flagged (no shell)
+- for Go and Rust final stages, distroless variants are suggested (`static-debian12` for Go, `cc-debian12` for Rust)
+
+The analysis is entirely static, no network calls. It reads the Dockerfile and applies a fixed compatibility table for the most common image families: node, python, ruby, php, golang, debian, ubuntu, alpine, nginx, postgres, mysql, redis, openjdk, and perl.
 
 ## Configuration
 
@@ -684,7 +752,7 @@ droast --config .droast/team.toml .
 
 ### CLI-only controls
 
-`--only`, `--check-ignorefile`, `--check-eol`, and `--security` are CLI-only. They are not TOML keys.
+`--only`, `--check-ignorefile`, `--check-eol`, `--security`, `--security-backend`, `--check-stale`, `--check-fresh-digest`, and `--verify-signatures` are CLI-only. They are not TOML keys.
 
 ### Per-rule severity overrides
 
@@ -2510,7 +2578,10 @@ Run `droast --list-rules` for the authoritative list in the installed version. T
 | DF098 | info | Static binary in a heavy OS runtime stage; consider `FROM scratch` or distroless |
 | DF099 | info | `EXPOSE` uses a privileged port below 1024 |
 | DF100 | warning | Base image is end-of-life (requires `--check-eol`) |
-| DF101 | warning/error | Trivy found CVEs in a base image (requires `--security`) |
+| DF101 | warning/error | CVEs found in base image, with fixable counts and CISA KEV cross-reference (requires `--security`) |
+| DF102 | warning | Base image not updated on Docker Hub in over 180 days (requires `--check-stale`) |
+| DF103 | warning | Pinned digest has drifted from the tag's current registry manifest (requires `--check-fresh-digest`) |
+| DF104 | info | Base image has no Sigstore signature (requires `--verify-signatures`) |
 
 ## Adoption recipes
 

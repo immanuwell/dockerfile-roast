@@ -233,7 +233,7 @@ Values retain their definition and environment provenance. Missing substitutions
 
 ## optional checks
 
-by default, droast only uses static analysis and nothing leaves the machine. two opt-in flags add more:
+by default, droast only uses static analysis and nothing leaves the machine. a few opt-in flags add network or subprocess checks:
 
 **EOL detection** (`--check-eol`) queries [endoflife.date](https://endoflife.date) for each base image's version. if it's past its support window, you get a DF100 warning. covers node, python, go, alpine, ubuntu, debian, nginx, postgres, mysql, redis, openjdk, ruby, php, and perl.
 
@@ -241,14 +241,45 @@ by default, droast only uses static analysis and nothing leaves the machine. two
 droast --check-eol Dockerfile
 ```
 
-**Trivy scanning** (`--security`) runs `trivy image` for each base image and reports CVEs as DF101. requires [Trivy](https://aquasecurity.github.io/trivy/) on your PATH. if Trivy isn't there or the pull fails, droast skips it without crashing.
+**CVE scanning** (`--security`) runs a vulnerability scanner for each base image and reports DF101. results split by build stage vs. runtime stage, show how many CVEs are fixable, and cross-reference the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) for actively exploited ones.
+
+by default it uses [Trivy](https://aquasecurity.github.io/trivy/). switch to [Grype](https://github.com/anchore/grype) with `--security-backend grype`, or use `auto` to pick whichever is on PATH.
 
 ```bash
 droast --security Dockerfile
+droast --security --security-backend grype Dockerfile
 droast --check-eol --security Dockerfile
 ```
 
-see [optional checks](DOCS.md#optional-checks) in the docs.
+**staleness check** (`--check-stale`) queries Docker Hub for each base image's last push date. fires DF102 if the image hasn't been updated in over 180 days, even if no CVEs are catalogued yet.
+
+```bash
+droast --check-stale Dockerfile
+```
+
+**digest freshness** (`--check-fresh-digest`) checks whether a pinned digest still matches the tag's current manifest. fires DF103 if it has drifted, meaning you're pinned to an old build while the upstream tag has moved on.
+
+```bash
+droast --check-fresh-digest Dockerfile
+```
+
+**signature verification** (`--verify-signatures`) runs `cosign verify` on each base image. fires DF104 if no Sigstore signature is found. silently skipped if cosign isn't on your PATH.
+
+```bash
+droast --verify-signatures Dockerfile
+```
+
+see [optional checks](DOCS.md#optional-checks) for details on all five.
+
+## image recommendations
+
+`droast recommend` looks at each base image in your Dockerfile and suggests lighter or more secure variants. it notes which alternatives work with the stage's actual contents: Alpine gets flagged if the stage uses apt-get, distroless gets flagged if there are `RUN` instructions.
+
+```bash
+droast recommend Dockerfile
+```
+
+see [droast recommend](DOCS.md#droast-recommend) in the docs.
 
 ## configuration
 
