@@ -33,6 +33,7 @@ pub struct LintOptions {
     pub shellcheck_mode: shellcheck::Mode,
     pub shellcheck_exclude: Vec<String>,
     pub plan_fixes: bool,
+    pub check_eol: bool,
 }
 
 impl Default for LintOptions {
@@ -59,6 +60,7 @@ impl Default for LintOptions {
             shellcheck_mode: shellcheck::Mode::Off,
             shellcheck_exclude: Vec::new(),
             plan_fixes: false,
+            check_eol: false,
         }
     }
 }
@@ -80,6 +82,9 @@ pub fn lint_content(content: &str, filename: &str, opts: &LintOptions) -> LintRe
         let context = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let stdin_marker = context.join(".droast-stdin");
         add_ignorefile_finding(&mut result, &stdin_marker, &context, opts);
+    }
+    if opts.check_eol {
+        add_eol_findings(&mut result, content, opts);
     }
     finalize_findings(content, &mut result.findings, opts);
     if opts.plan_fixes {
@@ -176,6 +181,9 @@ pub fn lint_file_with_context(
     }
     if opts.check_dockerignore && rule_id_enabled(opts, "DF096") {
         add_dockerignore_coverage_finding(&mut result, path, context, opts);
+    }
+    if opts.check_eol {
+        add_eol_findings(&mut result, &content, opts);
     }
     if rule_id_enabled(opts, "DF007") {
         contextualize_copy_all_findings(&mut result, path, context, opts);
@@ -371,6 +379,195 @@ fn add_dockerignore_coverage_finding(
             gaps.join(", ")
         ),
     });
+}
+
+
+// ─── DF100: EOL base image detection ───────────────────────────────────────
+
+pub fn eol_product_for_image(image: &str) -> Option<&'static str> {
+    let lower = image.to_ascii_lowercase();
+    let path_part = lower.rsplit_once('/').map_or(lower.as_str(), |(_, r)| r);
+    let name = path_part.split([':', '@']).next().unwrap_or(path_part);
+    match name {
+        "node" | "nodejs" => Some("nodejs"),
+        "python" => Some("python"),
+        "ruby" => Some("ruby"),
+        "php" => Some("php"),
+        "golang" => Some("go"),
+        "debian" => Some("debian"),
+        "ubuntu" => Some("ubuntu"),
+        "alpine" => Some("alpine"),
+        "nginx" => Some("nginx"),
+        "postgres" | "postgresql" => Some("postgresql"),
+        "mysql" => Some("mysql"),
+        "redis" => Some("redis"),
+        "openjdk" => Some("openjdk"),
+        "perl" => Some("perl"),
+        _ => None,
+    }
+}
+
+pub fn eol_tag_for_image(image: &str) -> Option<String> {
+    let path_part = image.rsplit_once('/').map_or(image, |(_, r)| r);
+    // Digest-only references (image@sha256:...) have no tag
+    if path_part.contains('@') {
+        return None;
+    }
+    let (_, tag) = path_part.split_once(':')?;
+    if tag.eq_ignore_ascii_case("latest") || tag.eq_ignore_ascii_case("edge") {
+        return None;
+    }
+    // Strip variant suffix: "18.20.4-alpine3.19" -> "18.20.4", "3.12-slim" -> "3.12"
+    Some(tag.split('-').next().unwrap_or(tag).to_string())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn fetch_eol_product(product: &str) -> Option<Vec<serde_json::Value>> {
+    let url = format!("https://endoflife.date/api/{product}.json");
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    let resp = agent.get(&url).call().ok()?;
+    if resp.status() == 404 {
+        return None;
+    }
+    resp.into_json::<Vec<serde_json::Value>>().ok()
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn fetch_eol_product(_product: &str) -> Option<Vec<serde_json::Value>> {
+    None
+}
+
+fn find_eol_entry<'a>(cycles: &'a [serde_json::Value], tag: &str) -> Option<&'a serde_json::Value> {
+    let mut sorted: Vec<&serde_json::Value> = cycles.iter().collect();
+    sorted.sort_by_key(|e| std::cmp::Reverse(e["cycle"].as_str().map_or(0, str::len)));
+    sorted.into_iter().find(|e| {
+        let cycle = e["cycle"].as_str().unwrap_or("");
+        tag == cycle
+            || tag.starts_with(&format!("{cycle}."))
+            || tag.starts_with(&format!("{cycle}-"))
+    })
+}
+
+fn is_eol_entry(entry: &serde_json::Value) -> bool {
+    match &entry["eol"] {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(date_str) => {
+            let today = time::OffsetDateTime::now_utc().date();
+            let today_str = format!(
+                "{:04}-{:02}-{:02}",
+                today.year(),
+                today.month() as u8,
+                today.day()
+            );
+            date_str.as_str() <= today_str.as_str()
+        }
+        _ => false,
+    }
+}
+
+fn add_eol_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
+    if !opts.check_eol || !rule_id_enabled(opts, "DF100") {
+        return;
+    }
+    let instructions = parser::parse(content);
+    let global_args = {
+        let mut map = std::collections::HashMap::new();
+        for instr in instructions
+            .iter()
+            .take_while(|i| i.instruction != "FROM")
+            .filter(|i| i.instruction == "ARG")
+        {
+            if let Some(word) = instr.words.first() {
+                if let Some((name, value)) = word.value.split_once('=') {
+                    map.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+        map
+    };
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut eol_cache: std::collections::HashMap<String, Option<Vec<serde_json::Value>>> =
+        Default::default();
+
+    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+        let mut tokens = instr.arguments.split_whitespace();
+        let Some(raw_image) = tokens.find(|t| !t.starts_with("--")) else { continue };
+        let alias = match (tokens.next(), tokens.next()) {
+            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
+            _ => None,
+        };
+
+        // Resolve ARG variables
+        let resolved_opt = {
+            let mut val = raw_image.to_string();
+            for _ in 0..8 {
+                let prev = val.clone();
+                for (k, v) in &global_args {
+                    val = val.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v);
+                }
+                if val == prev { break; }
+            }
+            if val.contains('$') { None } else { Some(val) }
+        };
+        let image = match &resolved_opt {
+            Some(s) => s.as_str(),
+            None => {
+                if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+                continue;
+            }
+        };
+
+        if image.eq_ignore_ascii_case("scratch")
+            || stage_aliases.contains(&image.to_ascii_lowercase())
+        {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        let Some(product) = eol_product_for_image(image) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+        let Some(tag) = eol_tag_for_image(image) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+
+        let cycles = eol_cache
+            .entry(product.to_string())
+            .or_insert_with(|| fetch_eol_product(product));
+
+        if let Some(cycles) = cycles.as_deref() {
+            if let Some(entry) = find_eol_entry(cycles, &tag) {
+                if is_eol_entry(entry) {
+                    let eol_date = entry["eol"]
+                        .as_str()
+                        .map(|d| format!(" (EOL: {d})"))
+                        .unwrap_or_default();
+                    result.findings.push(Finding {
+                        rule: "DF100".into(),
+                        severity: Severity::Warning,
+                        line: instr.line,
+                        column: 0,
+                        end_line: 0,
+                        end_column: 0,
+                        message: format!(
+                            "Base image '{image}' uses an end-of-life {product} release{eol_date}"
+                        ),
+                        roast: format!(
+                            "This {product} release is no longer receiving security patches.                              You're shipping known vulnerabilities on purpose. Update to a                              supported release."
+                        ),
+                    });
+                }
+            }
+        }
+
+        if let Some(a) = alias {
+            stage_aliases.insert(a.to_ascii_lowercase());
+        }
+    }
 }
 
 fn contextualize_copy_all_findings(

@@ -3296,3 +3296,86 @@ fn df099_clear_on_high_ports() {
     let df = "FROM node:18\nEXPOSE 3000 5432 6379\nCMD [\"node\"]\n";
     assert!(no_rule(&lint(df), "DF099"));
 }
+
+// ─── DF100: EOL product/tag extraction helpers ──────────────────────────────
+
+#[test]
+fn eol_product_maps_node_variants() {
+    use dockerfile_roast::linter::{eol_product_for_image, eol_tag_for_image};
+    assert_eq!(eol_product_for_image("node:18"), Some("nodejs"));
+    assert_eq!(eol_product_for_image("nodejs:18"), Some("nodejs"));
+    assert_eq!(eol_product_for_image("node:18-alpine"), Some("nodejs"));
+}
+
+#[test]
+fn eol_product_maps_common_images() {
+    use dockerfile_roast::linter::{eol_product_for_image};
+    assert_eq!(eol_product_for_image("python:3.12"), Some("python"));
+    assert_eq!(eol_product_for_image("golang:1.22"), Some("go"));
+    assert_eq!(eol_product_for_image("alpine:3.19"), Some("alpine"));
+    assert_eq!(eol_product_for_image("ubuntu:22.04"), Some("ubuntu"));
+    assert_eq!(eol_product_for_image("debian:bookworm"), Some("debian"));
+    assert_eq!(eol_product_for_image("nginx:1.25"), Some("nginx"));
+    assert_eq!(eol_product_for_image("postgres:16"), Some("postgresql"));
+    assert_eq!(eol_product_for_image("mysql:8.0"), Some("mysql"));
+    assert_eq!(eol_product_for_image("redis:7.2"), Some("redis"));
+    assert_eq!(eol_product_for_image("openjdk:21"), Some("openjdk"));
+    assert_eq!(eol_product_for_image("ruby:3.3"), Some("ruby"));
+    assert_eq!(eol_product_for_image("php:8.3"), Some("php"));
+}
+
+#[test]
+fn eol_product_returns_none_for_unknown() {
+    use dockerfile_roast::linter::{eol_product_for_image};
+    assert_eq!(eol_product_for_image("scratch"), None);
+    assert_eq!(eol_product_for_image("myregistry.example.com/myapp:1.0"), None);
+    assert_eq!(eol_product_for_image("gcr.io/distroless/static-debian12"), None);
+}
+
+#[test]
+fn eol_product_handles_registry_prefix() {
+    use dockerfile_roast::linter::{eol_product_for_image};
+    // docker.io/library/node:18 -> nodejs
+    assert_eq!(eol_product_for_image("docker.io/library/node:18"), Some("nodejs"));
+}
+
+#[test]
+fn eol_tag_extracts_version() {
+    use dockerfile_roast::linter::{eol_tag_for_image};
+    assert_eq!(eol_tag_for_image("node:18"), Some("18".into()));
+    assert_eq!(eol_tag_for_image("node:18.20.4"), Some("18.20.4".into()));
+    assert_eq!(eol_tag_for_image("python:3.12"), Some("3.12".into()));
+    assert_eq!(eol_tag_for_image("python:3.12.1"), Some("3.12.1".into()));
+    assert_eq!(eol_tag_for_image("alpine:3.19"), Some("3.19".into()));
+}
+
+#[test]
+fn eol_tag_strips_variant_suffix() {
+    use dockerfile_roast::linter::{eol_tag_for_image};
+    assert_eq!(eol_tag_for_image("node:18-alpine"), Some("18".into()));
+    assert_eq!(eol_tag_for_image("python:3.12-slim"), Some("3.12".into()));
+    assert_eq!(eol_tag_for_image("node:18.20.4-alpine3.19"), Some("18.20.4".into()));
+}
+
+#[test]
+fn eol_tag_returns_none_for_latest_and_digest() {
+    use dockerfile_roast::linter::{eol_tag_for_image};
+    assert_eq!(eol_tag_for_image("node:latest"), None);
+    assert_eq!(eol_tag_for_image("node:LATEST"), None);
+    assert_eq!(eol_tag_for_image("node@sha256:abc123"), None);
+    assert_eq!(eol_tag_for_image("alpine:edge"), None);
+}
+
+#[test]
+fn eol_tag_returns_none_when_no_tag() {
+    use dockerfile_roast::linter::{eol_tag_for_image};
+    assert_eq!(eol_tag_for_image("node"), None);
+    assert_eq!(eol_tag_for_image("scratch"), None);
+}
+
+#[test]
+fn df100_does_not_fire_without_check_eol() {
+    // DF100 placeholder always returns empty from rules.rs
+    let df = "FROM node:12\nCMD [\"node\"]\n";
+    assert!(no_rule(&lint(df), "DF100"));
+}
