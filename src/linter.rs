@@ -34,6 +34,7 @@ pub struct LintOptions {
     pub shellcheck_exclude: Vec<String>,
     pub plan_fixes: bool,
     pub check_eol: bool,
+    pub check_security: bool,
 }
 
 impl Default for LintOptions {
@@ -61,6 +62,7 @@ impl Default for LintOptions {
             shellcheck_exclude: Vec::new(),
             plan_fixes: false,
             check_eol: false,
+            check_security: false,
         }
     }
 }
@@ -85,6 +87,9 @@ pub fn lint_content(content: &str, filename: &str, opts: &LintOptions) -> LintRe
     }
     if opts.check_eol {
         add_eol_findings(&mut result, content, opts);
+    }
+    if opts.check_security {
+        add_trivy_findings(&mut result, content, opts);
     }
     finalize_findings(content, &mut result.findings, opts);
     if opts.plan_fixes {
@@ -184,6 +189,9 @@ pub fn lint_file_with_context(
     }
     if opts.check_eol {
         add_eol_findings(&mut result, &content, opts);
+    }
+    if opts.check_security {
+        add_trivy_findings(&mut result, &content, opts);
     }
     if rule_id_enabled(opts, "DF007") {
         contextualize_copy_all_findings(&mut result, path, context, opts);
@@ -561,6 +569,114 @@ fn add_eol_findings(result: &mut LintResult, content: &str, opts: &LintOptions) 
                         ),
                     });
                 }
+            }
+        }
+
+        if let Some(a) = alias {
+            stage_aliases.insert(a.to_ascii_lowercase());
+        }
+    }
+}
+
+
+// ─── DF101: Trivy vulnerability scan ────────────────────────────────────────
+
+#[derive(Default)]
+struct VulnCounts {
+    critical: usize,
+    high: usize,
+    medium: usize,
+    low: usize,
+}
+
+impl VulnCounts {
+    fn total(&self) -> usize {
+        self.critical + self.high + self.medium + self.low
+    }
+
+    fn severity(&self) -> Severity {
+        if self.critical > 0 { Severity::Error }
+        else if self.high > 0 { Severity::Warning }
+        else { Severity::Info }
+    }
+}
+
+fn run_trivy(image: &str) -> Option<VulnCounts> {
+    let output = std::process::Command::new("trivy")
+        .args([
+            "image",
+            "--format", "json",
+            "--quiet",
+            "--no-progress",
+            image,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let mut counts = VulnCounts::default();
+    for result in json["Results"].as_array().unwrap_or(&vec![]) {
+        for vuln in result["Vulnerabilities"].as_array().unwrap_or(&vec![]) {
+            match vuln["Severity"].as_str().unwrap_or("") {
+                "CRITICAL" => counts.critical += 1,
+                "HIGH"     => counts.high += 1,
+                "MEDIUM"   => counts.medium += 1,
+                "LOW"      => counts.low += 1,
+                _ => {}
+            }
+        }
+    }
+    if counts.total() == 0 { None } else { Some(counts) }
+}
+
+fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
+    if !opts.check_security || !rule_id_enabled(opts, "DF101") {
+        return;
+    }
+    let instructions = parser::parse(content);
+    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let mut scanned: std::collections::HashSet<String> = Default::default();
+
+    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
+        let mut tokens = instr.arguments.split_whitespace();
+        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
+        let alias = match (tokens.next(), tokens.next()) {
+            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
+            _ => None,
+        };
+
+        if image.eq_ignore_ascii_case("scratch")
+            || stage_aliases.contains(&image.to_ascii_lowercase())
+        {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        }
+
+        if scanned.insert(image.to_ascii_lowercase()) {
+            if let Some(counts) = run_trivy(image) {
+                let mut parts = Vec::new();
+                if counts.critical > 0 { parts.push(format!("{} critical", counts.critical)); }
+                if counts.high > 0 { parts.push(format!("{} high", counts.high)); }
+                if counts.medium > 0 { parts.push(format!("{} medium", counts.medium)); }
+                if counts.low > 0 { parts.push(format!("{} low", counts.low)); }
+                result.findings.push(Finding {
+                    rule: "DF101".into(),
+                    severity: counts.severity(),
+                    line: instr.line,
+                    column: 0,
+                    end_line: 0,
+                    end_column: 0,
+                    message: format!(
+                        "Trivy found {} vulnerabilities in '{image}': {}",
+                        counts.total(),
+                        parts.join(", ")
+                    ),
+                    roast: format!(
+                        "'{image}' has known CVEs. Run 'trivy image {image}' for the full                          list with fix versions. At minimum, upgrade to a newer patch release                          or switch to a more hardened image variant."
+                    ),
+                });
             }
         }
 

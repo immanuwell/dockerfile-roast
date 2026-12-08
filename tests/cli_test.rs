@@ -2392,3 +2392,64 @@ fn check_eol_not_requested_by_default() {
         "DF100 should not fire without --check-eol"
     );
 }
+
+// ─── DF101: Trivy vulnerability scan (--security) ────────────────────────────
+
+#[test]
+fn security_flag_is_accepted_without_trivy() {
+    // Even if Trivy is not installed, --security should not crash
+    let root = policy_fixture("df101-no-trivy");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:3.20\nCMD [\"sh\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--security",
+            "--only",
+            "DF101",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    // Must not crash regardless of Trivy availability
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let _result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+}
+
+#[test]
+fn security_not_requested_by_default() {
+    let root = policy_fixture("df101-off-by-default");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM node:12\nCMD [\"node\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF101",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF101 should not fire without --security"
+    );
+}
+
+#[test]
+fn df101_does_not_fire_in_rules_without_security_flag() {
+    // placeholder always returns empty
+    use dockerfile_roast::rules::all_rules;
+    let rule = all_rules().into_iter().find(|r| r.id == "DF101").unwrap();
+    let instrs = dockerfile_roast::parser::parse("FROM node:12\nCMD [\"node\"]\n");
+    let findings = (rule.func)(&instrs, "FROM node:12\nCMD [\"node\"]\n");
+    assert!(findings.is_empty());
+}

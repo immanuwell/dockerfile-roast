@@ -94,6 +94,7 @@ pub fn categories_for(id: &str) -> &'static [&'static str] {
         "DF094" | "DF097" => &["reproducibility", "supply-chain"],
         "DF095" | "DF098" => &["performance", "security"],
         "DF100" => &["security", "supply-chain"],
+        "DF101" => &["security", "supply-chain"],
         _ => &[],
     }
 }
@@ -687,6 +688,12 @@ pub fn all_rules() -> Vec<Rule> {
             severity: Severity::Warning,
             description: "Base image is end-of-life",
             func: rule_eol_base_image,
+        },
+        Rule {
+            id: "DF101",
+            severity: Severity::Warning,
+            description: "Trivy found vulnerabilities in a base image",
+            func: rule_trivy_findings,
         },
     ]
 }
@@ -6288,5 +6295,11 @@ fn rule_privileged_expose(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
 // ─── DF100: EOL base image (emitted by linter.rs) ──────────────────────────
 
 fn rule_eol_base_image(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
+    Vec::new()
+}
+
+// ─── DF101: Trivy vulnerability scan (emitted by linter.rs) ────────────────
+
+fn rule_trivy_findings(_instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
     Vec::new()
 }

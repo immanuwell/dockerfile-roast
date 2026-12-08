@@ -329,6 +329,10 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     check_eol: bool,
 
+    /// Scan base images for CVEs with Trivy (requires Trivy on PATH)
+    #[arg(long, default_value_t = false)]
+    security: bool,
+
     /// Build-context conventions to use: docker or podman
     #[arg(long, value_enum)]
     engine: Option<EngineArg>,
@@ -832,6 +836,7 @@ fn lint_options(
             .collect(),
         plan_fixes: false,
         check_eol: cli.check_eol,
+        check_security: cli.security,
     })
 }
 
