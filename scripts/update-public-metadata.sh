@@ -144,7 +144,7 @@ perl -0pi -e '
              ^\s*rev:\s*)
             \d+\.\d+\.\d+
         }{$1$ENV{DROAST_PUBLIC_VERSION}}gmx);
-        die "expected seven release versions in README examples\n" unless $versions == 7;
+        die "expected eight release versions in README examples\n" unless $versions == 8;
         "$start$body$end";
     }gsex;
     die "expected one generated release-version region in README\n" unless $regions == 1;

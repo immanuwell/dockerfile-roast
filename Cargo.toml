@@ -1,11 +1,10 @@
 [package]
 name = "dockerfile-roast"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2021"
 description = "A Dockerfile linter with personality — catches bad practices with snarky, funny error messages"
 license = "MIT"
 repository = "https://github.com/immanuwell/dockerfile-roast"
-homepage = "https://github.com/immanuwell/dockerfile-roast"
 readme = "README.md"
 keywords = ["dockerfile", "linter", "docker", "cli"]
 categories = ["command-line-utilities", "development-tools"]

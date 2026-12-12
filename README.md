@@ -116,6 +116,14 @@ scoop install droast/droast
 nix profile install nixpkgs#droast
 ```
 
+**aqua** ([aqua-registry](https://github.com/aquaproj/aqua-registry)):
+
+```yaml
+# aqua.yaml
+packages:
+  - name: immanuwell/dockerfile-roast@1.8.0
+```
+
 **Cargo** ([crates.io](https://crates.io/crates/dockerfile-roast), builds from source):
 
 ```bash
