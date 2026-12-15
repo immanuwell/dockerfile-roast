@@ -1,5 +1,5 @@
 #:schema https://raw.githubusercontent.com/immanuwell/dockerfile-roast/main/schemas/droast.schema.json
-# Central policy intended to be inherited by repository droast.toml files.
+# Central policy intended to be inherited by repository config files.
 # Distribute this as a pinned file through your normal platform tooling.
 
 preset = "production"

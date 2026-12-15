@@ -178,7 +178,7 @@ Use a fixed package version in CI:
 wasmer run --volume "$PWD:/workspace" immanuwell/droast@1.4.5 -- /workspace
 ```
 
-When the repository uses configuration, pass its mounted path explicitly:
+When the repository uses configuration, pass the mounted path explicitly (use `/workspace/droast.toml` or `/workspace/.droast.toml` depending on the file name):
 
 ```bash
 wasmer run --volume "$PWD:/workspace" immanuwell/droast -- \
@@ -353,6 +353,8 @@ Create `droast.toml` in the current directory:
 droast init
 ```
 
+`droast init` writes `droast.toml` and aborts when `droast.toml` or `.droast.toml` already exists, so it never shadows an existing config.
+
 Import a Hadolint YAML configuration instead. With no path, this reads `.hadolint.yaml` from the current directory:
 
 ```bash
@@ -511,7 +513,7 @@ droast --check-ignorefile false .
 
 ## Optional checks
 
-These flags activate checks that need network access or external tools. All are off by default and not configurable via `droast.toml`.
+These flags activate checks that need network access or external tools. All are off by default and not configurable in the project config file.
 
 ### EOL detection
 
@@ -616,7 +618,7 @@ The analysis is entirely static, no network calls. It reads the Dockerfile and a
 
 ## Configuration
 
-Configuration is optional. The file name is `droast.toml`.
+Configuration is optional. droast discovers the nearest `droast.toml` or `.droast.toml`.
 
 ### Import Hadolint configuration
 
@@ -720,12 +722,12 @@ The schema is stored at [`schemas/droast.schema.json`](schemas/droast.schema.jso
 
 ### Discovery and precedence
 
-droast searches from the current directory upward. It stops at the repository boundary or filesystem root.
+droast searches from the current directory upward. In each directory it checks `droast.toml` first and `.droast.toml` second, so the nearest directory wins; within one directory, `droast.toml` takes precedence. It stops at the repository boundary or filesystem root.
 
 Precedence for scalar value options is:
 
 1. CLI option
-2. `droast.toml`
+2. the discovered config file (`droast.toml` or `.droast.toml`)
 3. built-in default
 
 The `skip` list is different. CLI and configuration values are combined.
@@ -744,7 +746,7 @@ droast --skip DF022 .
 
 ### Explicit configuration
 
-Use a project-specific file:
+Use a project-specific file; explicit paths take precedence over discovery:
 
 ```bash
 droast --config .droast/team.toml .
@@ -1057,7 +1059,7 @@ These patterns are established in mature tooling:
 
 This is evidence of established team workflows, not a claim about private configuration inside any named company. Exact internal policies are rarely public.
 
-droast keeps all of this optional. With no `droast.toml`, no policy-specific rule activates and existing lint defaults remain unchanged.
+droast keeps all of this optional. With no project config file, no policy-specific rule activates and existing lint defaults remain unchanged.
 
 ## Hadolint replacement mode
 
@@ -1067,7 +1069,7 @@ Try droast in an existing Hadolint workflow without changing its policy file:
 droast --hadolint-compatible Dockerfile
 ```
 
-In this mode, `--config` refers to Hadolint YAML rather than `droast.toml`. Without `--config`, droast uses Hadolint's first existing config location, including the project-local `.hadolint.yaml` and `.hadolint.yml` paths. With no Dockerfile argument, input is read from stdin; use `-` explicitly when that is clearer in scripts.
+In this mode, `--config` refers to Hadolint YAML rather than droast configuration. Without `--config`, droast uses Hadolint's first existing config location, including the project-local `.hadolint.yaml` and `.hadolint.yml` paths. With no Dockerfile argument, input is read from stdin; use `-` explicitly when that is clearer in scripts.
 
 The compatibility CLI accepts:
 
@@ -2165,7 +2167,7 @@ wasmer run immanuwell/droast -- \
   --only DF001,DF002 --check-dockerignore=false - < Dockerfile
 ```
 
-For repository discovery, Compose, Bake, `.dockerignore`, and project configuration, mount the repository and use guest paths:
+For repository discovery, Compose, Bake, `.dockerignore`, and project configuration, mount the repository and use guest paths (use `/workspace/.droast.toml` instead when the repository opts into the dot-prefixed name):
 
 ```bash
 wasmer run --volume "$PWD:/workspace" immanuwell/droast -- \
@@ -2807,7 +2809,7 @@ Yes. Use `--format sarif` for SARIF 2.1.0, or `--format github` for GitHub workf
 
 ### Where should shared exceptions live?
 
-Put reviewed exceptions in the repository's `droast.toml`. Add a short comment explaining each design choice.
+Put reviewed exceptions in the repository's config file (`droast.toml` or `.droast.toml`). Add a short comment explaining each design choice.
 
 ### How do I see the authoritative rule list?
 

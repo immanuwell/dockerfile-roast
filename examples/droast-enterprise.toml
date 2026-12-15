@@ -1,5 +1,5 @@
 #:schema https://raw.githubusercontent.com/immanuwell/dockerfile-roast/main/schemas/droast.schema.json
-# Copy this file to droast.toml and replace example.com values.
+# Copy this file to droast.toml or .droast.toml and replace example.com values.
 # Every setting is optional. This example is intentionally strict.
 
 preset = "production"

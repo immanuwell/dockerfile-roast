@@ -14,7 +14,7 @@ inputs:
     required: false
     default: 'Dockerfile'
   min-severity:
-    description: 'Minimum severity to report: info, warning, or error (empty uses droast.toml or the built-in default)'
+    description: 'Minimum severity to report: info, warning, or error (empty uses the discovered config file or the built-in default)'
     required: false
     default: ''
   preset:

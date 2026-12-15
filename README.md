@@ -291,10 +291,10 @@ see [droast recommend](DOCS.md#droast-recommend) in the docs.
 
 ## configuration
 
-droast works out of the box with zero configuration. for teams that want to commit project-level defaults, drop a `droast.toml` in the repo root:
+droast works out of the box with zero configuration. for teams that want to commit project-level defaults, drop a `droast.toml` (or `.droast.toml`) in the repo root:
 
 ```toml
-# droast.toml — all fields optional
+# droast.toml or .droast.toml — all fields optional
 preset       = "production"       # minimal | security | performance | production | strict
 skip         = ["DF012", "DF022"]
 min-severity = "warning"
@@ -312,7 +312,7 @@ exclude = ["SC2086"]
 engine = "podman" # docker (default) | podman
 ```
 
-droast searches for `droast.toml` starting from the current directory, walking up to the nearest `.git` root. CLI flags always take precedence over the file — the file just sets the defaults so you don't repeat yourself.
+droast searches for `droast.toml` or `.droast.toml` starting from the current directory, walking up to the nearest `.git` root. the nearest directory wins; when both names exist side by side, `droast.toml` wins. CLI flags always take precedence over the file — the file just sets the defaults so you don't repeat yourself.
 
 When ShellCheck is installed, `mode = "auto"` also analyzes shell-form `RUN` instructions and script heredocs, reporting native `SC####` IDs with Dockerfile source locations. The default is `off`; `required` makes a missing or failed ShellCheck executable an `SC0000` error. You can also select the mode for one invocation with `--shellcheck auto`.
 
@@ -504,7 +504,7 @@ Lint a mounted repository:
 wasmer run --volume "$PWD:/workspace" immanuwell/droast -- /workspace
 ```
 
-Wasmer denies host filesystem access unless a directory is mounted. If the repository uses `droast.toml`, pass `--config /workspace/droast.toml` after the `--` separator.
+Wasmer denies host filesystem access unless a directory is mounted. If the repository uses configuration, pass its mounted path explicitly after the `--` separator, for example `--config /workspace/droast.toml` (or `/workspace/.droast.toml`).
 
 ## shell completions
 

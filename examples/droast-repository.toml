@@ -1,5 +1,5 @@
 #:schema https://raw.githubusercontent.com/immanuwell/dockerfile-roast/main/schemas/droast.schema.json
-# Copy to the repository root as droast.toml.
+# Copy to the repository root as droast.toml or .droast.toml.
 # The inherited path is resolved relative to this file.
 
 extends = ".droast/organization.toml"
