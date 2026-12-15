@@ -1548,6 +1548,92 @@ fn init_generates_a_valid_complete_policy_template() {
 }
 
 #[test]
+fn cli_discovers_a_dot_prefixed_config_file() {
+    let root = policy_fixture("dot-config");
+    std::fs::create_dir(root.join(".git")).unwrap();
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:latest\n").unwrap();
+    std::fs::write(root.join(".droast.toml"), "skip = [\"DF001\"]\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .current_dir(&root)
+        .args([
+            dockerfile.to_str().unwrap(),
+            "--format",
+            "json",
+            "--only",
+            "DF001",
+            "--no-fail",
+            "--check-dockerignore=false",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["total"], 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn explicit_config_takes_precedence_over_discovery() {
+    let root = policy_fixture("explicit-over-discovery");
+    std::fs::create_dir(root.join(".git")).unwrap();
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM alpine:latest\n").unwrap();
+    std::fs::write(root.join(".droast.toml"), "skip = [\"DF001\"]\n").unwrap();
+    let explicit = root.join("explicit.toml");
+    std::fs::write(&explicit, "no-roast = true\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .current_dir(&root)
+        .args([
+            dockerfile.to_str().unwrap(),
+            "--config",
+            explicit.to_str().unwrap(),
+            "--format",
+            "json",
+            "--only",
+            "DF001",
+            "--no-fail",
+            "--check-dockerignore=false",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["total"], 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn init_refuses_to_shadow_an_existing_dot_prefixed_config() {
+    let root = policy_fixture("init-dot-config");
+    std::fs::write(root.join(".droast.toml"), "no-roast = true\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .current_dir(&root)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(".droast.toml"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!root.join("droast.toml").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn init_imports_compatible_hadolint_configuration() {
     let root = policy_fixture("hadolint-import");
     std::fs::write(

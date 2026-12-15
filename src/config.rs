@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use crate::rules::{all_rules, ALL_CATEGORIES};
 
+/// Config file names checked in every directory, in precedence order.
+pub const CONFIG_FILE_NAMES: [&str; 2] = ["droast.toml", ".droast.toml"];
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct PolicySettings {
@@ -217,7 +220,7 @@ impl DroastConfig {
         Self::try_load().unwrap_or_default()
     }
 
-    /// Discover and strictly validate the nearest `droast.toml`.
+    /// Discover and strictly validate the nearest default config file.
     pub fn try_load() -> anyhow::Result<Self> {
         match Self::find() {
             Some(path) => Self::load_from(&path),
@@ -363,17 +366,21 @@ impl DroastConfig {
     }
 
     fn find() -> Option<PathBuf> {
-        let cwd = std::env::current_dir().ok()?;
-        let mut dir: &Path = &cwd;
-        loop {
-            let candidate = dir.join("droast.toml");
-            if candidate.is_file() {
-                return Some(candidate);
+        Self::find_from(&std::env::current_dir().ok()?)
+    }
+
+    fn find_from(start: &Path) -> Option<PathBuf> {
+        for dir in start.ancestors() {
+            if let Some(found) = CONFIG_FILE_NAMES
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|candidate| candidate.is_file())
+            {
+                return Some(found);
             }
             if dir.join(".git").exists() {
                 break;
             }
-            dir = dir.parent()?;
         }
         None
     }
@@ -618,6 +625,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn discovery_fixture(name: &str) -> std::path::PathBuf {
+        let root = fixture(name);
+        std::fs::create_dir(root.join(".git")).unwrap();
+        root
+    }
+
+    #[test]
+    fn discovers_a_dot_prefixed_config_and_resolves_extends_relative_to_it() {
+        let root = discovery_fixture("dotfile");
+        let nested = root.join("services/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(root.join("policy")).unwrap();
+        std::fs::write(root.join("policy/base.toml"), "skip = [\"DF012\"]\n").unwrap();
+        let config_path = root.join(".droast.toml");
+        std::fs::write(&config_path, "extends = \"policy/base.toml\"\n").unwrap();
+
+        let found = DroastConfig::find_from(&nested).unwrap();
+        assert_eq!(found, config_path);
+        let loaded = DroastConfig::load_from(&found).unwrap();
+        assert_eq!(loaded.settings.skip.unwrap(), ["DF012"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn plain_config_wins_when_both_names_exist_in_one_directory() {
+        let root = discovery_fixture("same-directory");
+        let plain = root.join("droast.toml");
+        std::fs::write(&plain, "skip = [\"DF012\"]\n").unwrap();
+        std::fs::write(root.join(".droast.toml"), "skip = [\"DF022\"]\n").unwrap();
+
+        assert_eq!(DroastConfig::find_from(&root), Some(plain));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nearest_directory_wins_over_file_name_preference() {
+        let root = discovery_fixture("nearest");
+        std::fs::write(root.join("droast.toml"), "skip = [\"DF012\"]\n").unwrap();
+        let nested = root.join("services/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        let dot_config = nested.join(".droast.toml");
+        std::fs::write(&dot_config, "skip = [\"DF022\"]\n").unwrap();
+
+        assert_eq!(DroastConfig::find_from(&nested), Some(dot_config));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_stops_at_the_git_root() {
+        let root = fixture("git-boundary");
+        std::fs::write(root.join("droast.toml"), "skip = [\"DF012\"]\n").unwrap();
+        let repository = root.join("repository");
+        let nested = repository.join("services/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(repository.join(".git")).unwrap();
+
+        assert_eq!(DroastConfig::find_from(&nested), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
