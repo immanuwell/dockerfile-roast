@@ -13,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use colored::*;
 
-use config::{DroastConfig, PolicySettings};
+use config::{DroastConfig, PolicySettings, CONFIG_FILE_NAMES};
 use linter::LintOptions;
 use output::{print_findings, OutputFormat};
 use rules::Severity;
@@ -150,7 +150,7 @@ enum Commands {
     ///
     /// Generates a fully-commented template — every setting is present but
     /// disabled so the file has no effect until you uncomment what you need.
-    /// Aborts if droast.toml already exists.
+    /// Aborts if droast.toml or .droast.toml already exists.
     Init {
         /// Import settings from Hadolint YAML; without PATH uses .hadolint.yaml
         #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = ".hadolint.yaml")]
@@ -208,7 +208,7 @@ enum MessageCommands {
     about = "Dockerfile linter with personality",
     long_about = "A Dockerfile linter that catches bad practices and roasts you about them.\n\
                   Think of it as a very opinionated senior engineer doing a code review.\n\n\
-                  Project-level defaults can be set in droast.toml (all fields optional):\n\n  \
+                  Project-level defaults can be set in droast.toml or .droast.toml (all fields optional):\n\n  \
                   skip = [\"DF012\", \"DF022\"]\n  \
                   min-severity = \"warning\"\n  \
                   no-roast = false\n  \
@@ -221,7 +221,7 @@ struct Cli {
     #[arg(value_name = "FILE")]
     files: Vec<PathBuf>,
 
-    /// Load project configuration from this path instead of discovering droast.toml
+    /// Load project configuration from this path instead of discovering droast.toml or .droast.toml
     #[arg(short = 'c', long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -501,8 +501,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Load project config (droast.toml), then merge CLI on top.
-    // Priority: CLI flag > droast.toml > built-in default.
+    // Load project config file, then merge CLI on top.
+    // Priority: CLI flag > config file > built-in default.
     let cfg = match &cli.config {
         Some(path) => DroastConfig::load_from(path)?,
         None => DroastConfig::try_load()?,
@@ -890,14 +890,17 @@ fn lint_options(
 }
 
 fn cmd_init(from_hadolint: Option<&std::path::Path>) -> Result<()> {
-    let path = std::path::Path::new("droast.toml");
-    if path.exists() {
-        eprintln!(
-            "{} droast.toml already exists. Remove it first if you want a fresh template.",
-            "x".red().bold()
+    if let Some(existing) = CONFIG_FILE_NAMES
+        .iter()
+        .map(std::path::Path::new)
+        .find(|path| path.exists())
+    {
+        anyhow::bail!(
+            "{} already exists. Remove it first if you want a fresh template.",
+            existing.display()
         );
-        exit(1);
     }
+    let path = std::path::Path::new("droast.toml");
     if let Some(source) = from_hadolint {
         let imported = hadolint::import_config(source)?;
         std::fs::write(path, imported.config)?;
@@ -996,6 +999,7 @@ fn cmd_messages(command: MessageCommands, explicit: Option<&std::path::Path>) ->
 
 const CONFIG_TEMPLATE: &str = r#"# droast.toml - optional project and organization policy
 # https://github.com/immanuwell/dockerfile-roast
+# Rename this file to .droast.toml to hide it; droast discovers either name.
 #
 # All settings are optional and commented out by default.
 # This file has no effect until you uncomment a line.
@@ -1080,7 +1084,7 @@ fn parse_format(s: Option<&str>) -> Option<OutputFormat> {
         "sarif" => Some(OutputFormat::Sarif),
         other => {
             eprintln!(
-                "{} droast.toml: unknown format {:?}, ignoring",
+                "{} config: unknown format {:?}, ignoring",
                 "!".yellow(),
                 other
             );
@@ -1100,7 +1104,7 @@ fn parse_severity(s: Option<&str>) -> Option<Severity> {
         "error" => Some(Severity::Error),
         other => {
             eprintln!(
-                "{} droast.toml: unknown min-severity {:?}, ignoring",
+                "{} config: unknown min-severity {:?}, ignoring",
                 "!".yellow(),
                 other
             );
