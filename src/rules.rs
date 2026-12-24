@@ -1616,7 +1616,7 @@ fn image_uses_latest_tag(image: &str) -> bool {
         .any(|component| component.eq_ignore_ascii_case("latest"))
 }
 
-fn global_arg_defaults(instrs: &[Instruction]) -> std::collections::HashMap<String, String> {
+pub(crate) fn global_arg_defaults(instrs: &[Instruction]) -> std::collections::HashMap<String, String> {
     instrs
         .iter()
         .take_while(|instruction| instruction.instruction != "FROM")
@@ -1627,7 +1627,7 @@ fn global_arg_defaults(instrs: &[Instruction]) -> std::collections::HashMap<Stri
         .collect()
 }
 
-fn expand_known_build_args(
+pub(crate) fn expand_known_build_args(
     value: &str,
     defaults: &std::collections::HashMap<String, String>,
 ) -> Option<String> {

@@ -766,6 +766,7 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
         return;
     }
     let instructions = parser::parse(content);
+    let global_args = rules::global_arg_defaults(&instructions);
     let from_instrs: Vec<_> = instructions.iter().filter(|i| i.instruction == "FROM").collect();
     let total_stages = from_instrs.len();
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
@@ -778,6 +779,11 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
             (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
             _ => None,
         };
+        let Some(image) = rules::expand_known_build_args(image, &global_args) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+        let image = image.as_str();
 
         if image.eq_ignore_ascii_case("scratch")
             || stage_aliases.contains(&image.to_ascii_lowercase())
@@ -909,6 +915,7 @@ fn add_staleness_findings(result: &mut LintResult, content: &str, opts: &LintOpt
         return;
     }
     let instructions = parser::parse(content);
+    let global_args = rules::global_arg_defaults(&instructions);
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
     const STALE_DAYS: u64 = 180;
@@ -920,6 +927,11 @@ fn add_staleness_findings(result: &mut LintResult, content: &str, opts: &LintOpt
             (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
             _ => None,
         };
+        let Some(image) = rules::expand_known_build_args(image, &global_args) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+        let image = image.as_str();
 
         if image.eq_ignore_ascii_case("scratch")
             || stage_aliases.contains(&image.to_ascii_lowercase())
@@ -1013,6 +1025,7 @@ fn add_digest_freshness_findings(result: &mut LintResult, content: &str, opts: &
         return;
     }
     let instructions = parser::parse(content);
+    let global_args = rules::global_arg_defaults(&instructions);
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
 
@@ -1023,6 +1036,11 @@ fn add_digest_freshness_findings(result: &mut LintResult, content: &str, opts: &
             (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
             _ => None,
         };
+        let Some(image) = rules::expand_known_build_args(image, &global_args) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+        let image = image.as_str();
 
         if image.eq_ignore_ascii_case("scratch")
             || stage_aliases.contains(&image.to_ascii_lowercase())
@@ -1100,6 +1118,7 @@ fn add_signature_findings(result: &mut LintResult, content: &str, opts: &LintOpt
         return;
     }
     let instructions = parser::parse(content);
+    let global_args = rules::global_arg_defaults(&instructions);
     let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
 
@@ -1110,6 +1129,11 @@ fn add_signature_findings(result: &mut LintResult, content: &str, opts: &LintOpt
             (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
             _ => None,
         };
+        let Some(image) = rules::expand_known_build_args(image, &global_args) else {
+            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
+            continue;
+        };
+        let image = image.as_str();
 
         if image.eq_ignore_ascii_case("scratch")
             || stage_aliases.contains(&image.to_ascii_lowercase())

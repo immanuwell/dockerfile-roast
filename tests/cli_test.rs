@@ -2569,6 +2569,67 @@ fn security_backend_flag_accepted() {
     }
 }
 
+#[cfg(unix)]
+fn fake_tool(root: &std::path::Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn image_checks_resolve_build_args_in_from() {
+    let root = policy_fixture("image-checks-build-args");
+    // Both tools only know the image that is really built from.
+    fake_tool(
+        &root,
+        "grype",
+        r#"[ "$1" = node:16-slim ] || exit 1
+echo '{"matches":[{"vulnerability":{"id":"CVE-1","severity":"High","fix":{"state":"fixed"}}}]}'"#,
+    );
+    fake_tool(
+        &root,
+        "cosign",
+        r#"for last; do :; done; [ "$last" = node:16-slim ]"#,
+    );
+    let dockerfile = root.join("Dockerfile");
+
+    for (from, scanned) in [
+        ("FROM node:16-slim", true),
+        ("ARG NODE=16\nFROM node:${NODE}-slim", true),
+        ("ARG NODE=16\nARG BASE=node:$NODE-slim\nFROM $BASE AS app\nFROM app", true),
+        ("ARG NODE\nFROM node:${NODE}-slim", false),
+    ] {
+        std::fs::write(&dockerfile, format!("{from}\nCMD [\"node\"]\n")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args([
+                "--security",
+                "--security-backend",
+                "grype",
+                "--verify-signatures",
+                "--only",
+                "DF101,DF104",
+                "--format",
+                "json",
+                "--no-fail",
+                dockerfile.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let findings = result["findings"].as_array().unwrap();
+        let expected = if scanned { 1 } else { 0 };
+        assert_eq!(findings.len(), expected, "{from}: {findings:?}");
+        assert!(
+            findings.iter().all(|finding| finding["rule"] == "DF101"
+                && finding["message"].as_str().unwrap().contains("'node:16-slim'")),
+            "{from}: {findings:?}"
+        );
+    }
+}
+
 #[test]
 fn check_stale_flag_accepted() {
     let root = policy_fixture("df102-no-network");
