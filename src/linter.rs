@@ -787,31 +787,41 @@ fn run_security_scan(image: &str, backend: SecurityBackend) -> (Option<VulnCount
     }
 }
 
+fn external_base_images(
+    instructions: &[parser::Instruction],
+) -> impl Iterator<Item = (usize, &parser::Instruction, String)> {
+    let defaults = rules::global_arg_defaults(instructions);
+    let mut aliases = std::collections::HashSet::new();
+
+    instructions
+        .iter()
+        .filter(|instruction| instruction.instruction == "FROM")
+        .enumerate()
+        .filter_map(move |(index, instruction)| {
+            let from = rules::parse_from_arguments(&instruction.arguments)?;
+            let image = rules::expand_known_build_args(from.image, &defaults).filter(|image| {
+                !image.is_empty()
+                    && !image.starts_with('-')
+                    && !image.contains(char::is_whitespace)
+                    && !image.eq_ignore_ascii_case("scratch")
+                    && !aliases.contains(&image.to_ascii_lowercase())
+            });
+            if let Some(alias) = from.alias {
+                aliases.insert(alias.to_ascii_lowercase());
+            }
+            image.map(|image| (index, instruction, image))
+        })
+}
+
 fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions) {
     if !opts.check_security || !rule_id_enabled(opts, "DF101") {
         return;
     }
     let instructions = parser::parse(content);
-    let from_instrs: Vec<_> = instructions.iter().filter(|i| i.instruction == "FROM").collect();
-    let total_stages = from_instrs.len();
-    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
+    let total_stages = instructions.iter().filter(|i| i.instruction == "FROM").count();
     let mut scanned: std::collections::HashSet<String> = Default::default();
 
-    for (idx, instr) in from_instrs.iter().enumerate() {
-        let mut tokens = instr.arguments.split_whitespace();
-        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
-        let alias = match (tokens.next(), tokens.next()) {
-            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
-            _ => None,
-        };
-
-        if image.eq_ignore_ascii_case("scratch")
-            || stage_aliases.contains(&image.to_ascii_lowercase())
-        {
-            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
-            continue;
-        }
-
+    for (idx, instr, image) in external_base_images(&instructions) {
         let stage_label = if total_stages <= 1 {
             String::new()
         } else if idx + 1 == total_stages {
@@ -821,7 +831,7 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
         };
 
         if scanned.insert(image.to_ascii_lowercase()) {
-            let (counts_opt, backend_name) = run_security_scan(image, opts.security_backend);
+            let (counts_opt, backend_name) = run_security_scan(&image, opts.security_backend);
             if let Some(counts) = counts_opt {
                 let parts = counts.summary_parts();
                 let kev_note = if counts.kev_ids.is_empty() {
@@ -849,10 +859,6 @@ fn add_trivy_findings(result: &mut LintResult, content: &str, opts: &LintOptions
                     ),
                 });
             }
-        }
-
-        if let Some(a) = alias {
-            stage_aliases.insert(a.to_ascii_lowercase());
         }
     }
 }
@@ -935,27 +941,12 @@ fn add_staleness_findings(result: &mut LintResult, content: &str, opts: &LintOpt
         return;
     }
     let instructions = parser::parse(content);
-    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
     const STALE_DAYS: u64 = 180;
 
-    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
-        let mut tokens = instr.arguments.split_whitespace();
-        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
-        let alias = match (tokens.next(), tokens.next()) {
-            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
-            _ => None,
-        };
-
-        if image.eq_ignore_ascii_case("scratch")
-            || stage_aliases.contains(&image.to_ascii_lowercase())
-        {
-            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
-            continue;
-        }
-
+    for (_, instr, image) in external_base_images(&instructions) {
         if checked.insert(image.to_ascii_lowercase()) {
-            if let Some(days) = dockerhub_last_push_days_ago(image) {
+            if let Some(days) = dockerhub_last_push_days_ago(&image) {
                 if days > STALE_DAYS {
                     result.findings.push(Finding {
                         rule: "DF102".into(),
@@ -974,10 +965,6 @@ fn add_staleness_findings(result: &mut LintResult, content: &str, opts: &LintOpt
                     });
                 }
             }
-        }
-
-        if let Some(a) = alias {
-            stage_aliases.insert(a.to_ascii_lowercase());
         }
     }
 }
@@ -1039,33 +1026,17 @@ fn add_digest_freshness_findings(result: &mut LintResult, content: &str, opts: &
         return;
     }
     let instructions = parser::parse(content);
-    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
 
-    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
-        let mut tokens = instr.arguments.split_whitespace();
-        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
-        let alias = match (tokens.next(), tokens.next()) {
-            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
-            _ => None,
-        };
-
-        if image.eq_ignore_ascii_case("scratch")
-            || stage_aliases.contains(&image.to_ascii_lowercase())
-        {
-            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
-            continue;
-        }
-
+    for (_, instr, image) in external_base_images(&instructions) {
         // Only process digest-pinned references
         if !image.contains('@') {
-            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
             continue;
         }
 
         if checked.insert(image.to_ascii_lowercase()) {
             let pinned_digest = image.split('@').nth(1).unwrap_or("");
-            if let Some(current) = fetch_current_digest(image) {
+            if let Some(current) = fetch_current_digest(&image) {
                 if !current.is_empty() && current != pinned_digest {
                     result.findings.push(Finding {
                         rule: "DF103".into(),
@@ -1084,10 +1055,6 @@ fn add_digest_freshness_findings(result: &mut LintResult, content: &str, opts: &
                     });
                 }
             }
-        }
-
-        if let Some(a) = alias {
-            stage_aliases.insert(a.to_ascii_lowercase());
         }
     }
 }
@@ -1126,26 +1093,11 @@ fn add_signature_findings(result: &mut LintResult, content: &str, opts: &LintOpt
         return;
     }
     let instructions = parser::parse(content);
-    let mut stage_aliases: std::collections::HashSet<String> = Default::default();
     let mut checked: std::collections::HashSet<String> = Default::default();
 
-    for instr in instructions.iter().filter(|i| i.instruction == "FROM") {
-        let mut tokens = instr.arguments.split_whitespace();
-        let Some(image) = tokens.find(|t| !t.starts_with("--")) else { continue };
-        let alias = match (tokens.next(), tokens.next()) {
-            (Some(kw), Some(a)) if kw.eq_ignore_ascii_case("as") => Some(a),
-            _ => None,
-        };
-
-        if image.eq_ignore_ascii_case("scratch")
-            || stage_aliases.contains(&image.to_ascii_lowercase())
-        {
-            if let Some(a) = alias { stage_aliases.insert(a.to_ascii_lowercase()); }
-            continue;
-        }
-
+    for (_, instr, image) in external_base_images(&instructions) {
         if checked.insert(image.to_ascii_lowercase()) {
-            match run_cosign(image) {
+            match run_cosign(&image) {
                 CosignResult::NoSignature => {
                     result.findings.push(Finding {
                         rule: "DF104".into(),
@@ -1166,10 +1118,6 @@ fn add_signature_findings(result: &mut LintResult, content: &str, opts: &LintOpt
                 }
                 CosignResult::Verified | CosignResult::NotInstalled => {}
             }
-        }
-
-        if let Some(a) = alias {
-            stage_aliases.insert(a.to_ascii_lowercase());
         }
     }
 }
