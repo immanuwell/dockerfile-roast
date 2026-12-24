@@ -452,11 +452,9 @@ pub fn eol_product_for_image(image: &str) -> Option<&'static str> {
 
 pub fn eol_tag_for_image(image: &str) -> Option<String> {
     let path_part = image.rsplit_once('/').map_or(image, |(_, r)| r);
-    // Digest-only references (image@sha256:...) have no tag
-    if path_part.contains('@') {
-        return None;
-    }
-    let (_, tag) = path_part.split_once(':')?;
+    // Digest-only references (image@sha256:...) have no tag; tag@digest keeps its tag
+    let name_and_tag = path_part.split_once('@').map_or(path_part, |(name, _)| name);
+    let (_, tag) = name_and_tag.split_once(':')?;
     if tag.eq_ignore_ascii_case("latest") || tag.eq_ignore_ascii_case("edge") {
         return None;
     }
@@ -482,7 +480,11 @@ fn fetch_eol_product(_product: &str) -> Option<Vec<serde_json::Value>> {
     None
 }
 
-fn find_eol_entry<'a>(cycles: &'a [serde_json::Value], tag: &str) -> Option<&'a serde_json::Value> {
+fn find_eol_entry<'a>(
+    cycles: &'a [serde_json::Value],
+    product: &str,
+    tag: &str,
+) -> Option<&'a serde_json::Value> {
     let mut sorted: Vec<&serde_json::Value> = cycles.iter().collect();
     sorted.sort_by_key(|e| std::cmp::Reverse(e["cycle"].as_str().map_or(0, str::len)));
     sorted.into_iter().find(|e| {
@@ -490,7 +492,17 @@ fn find_eol_entry<'a>(cycles: &'a [serde_json::Value], tag: &str) -> Option<&'a 
         tag == cycle
             || tag.starts_with(&format!("{cycle}."))
             || tag.starts_with(&format!("{cycle}-"))
+            || (matches!(product, "debian" | "ubuntu") && is_codename_of(e, tag))
     })
+}
+
+/// Debian and Ubuntu tags usually use the codename, such as `debian:bullseye` or
+/// `ubuntu:focal`. endoflife.date lists it as "Bullseye" or "Focal Fossa".
+fn is_codename_of(entry: &serde_json::Value, tag: &str) -> bool {
+    entry["codename"]
+        .as_str()
+        .and_then(|codename| codename.split_whitespace().next())
+        .is_some_and(|codename| codename.eq_ignore_ascii_case(tag))
 }
 
 fn is_eol_entry(entry: &serde_json::Value) -> bool {
@@ -583,12 +595,30 @@ fn add_eol_findings(result: &mut LintResult, content: &str, opts: &LintOptions) 
             .or_insert_with(|| fetch_eol_product(product));
 
         if let Some(cycles) = cycles.as_deref() {
-            if let Some(entry) = find_eol_entry(cycles, &tag) {
+            if let Some(entry) = find_eol_entry(cycles, product, &tag) {
                 if is_eol_entry(entry) {
                     let eol_date = entry["eol"]
                         .as_str()
                         .map(|d| format!(" (EOL: {d})"))
                         .unwrap_or_default();
+                    let (message, roast) = if image.contains('@') {
+                        (
+                            format!(
+                                "Base image '{image}' has a tag for an end-of-life {product} release{eol_date}"
+                            ),
+                            "Check which release the digest pins and update to a supported release."
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "Base image '{image}' uses an end-of-life {product} release{eol_date}"
+                            ),
+                            format!(
+                                "This {product} release is no longer receiving security patches.                              You're shipping known vulnerabilities on purpose. Update to a                              supported release."
+                            ),
+                        )
+                    };
                     result.findings.push(Finding {
                         rule: "DF100".into(),
                         severity: Severity::Warning,
@@ -596,12 +626,8 @@ fn add_eol_findings(result: &mut LintResult, content: &str, opts: &LintOptions) 
                         column: 0,
                         end_line: 0,
                         end_column: 0,
-                        message: format!(
-                            "Base image '{image}' uses an end-of-life {product} release{eol_date}"
-                        ),
-                        roast: format!(
-                            "This {product} release is no longer receiving security patches.                              You're shipping known vulnerabilities on purpose. Update to a                              supported release."
-                        ),
+                        message,
+                        roast,
                     });
                 }
             }
@@ -1187,4 +1213,34 @@ fn contextualize_copy_all_findings(
 
 pub fn has_errors(findings: &[Finding]) -> bool {
     findings.iter().any(|f| f.severity == Severity::Error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_eol_entry;
+
+    #[test]
+    fn eol_entry_is_found_by_version_or_codename() {
+        let debian = [
+            serde_json::json!({"cycle": "12", "codename": "Bookworm"}),
+            serde_json::json!({"cycle": "10", "codename": "Buster"}),
+        ];
+        let ubuntu = [
+            serde_json::json!({"cycle": "22.04", "codename": "Jammy Jellyfish"}),
+            serde_json::json!({"cycle": "20.04", "codename": "Focal Fossa"}),
+        ];
+        let node = [serde_json::json!({"cycle": "4", "codename": "Argon"})];
+        let cycle = |cycles: &[serde_json::Value], product, tag| {
+            find_eol_entry(cycles, product, tag)
+                .map(|entry| entry["cycle"].as_str().unwrap().to_string())
+        };
+
+        assert_eq!(cycle(&debian, "debian", "buster").as_deref(), Some("10"));
+        assert_eq!(cycle(&debian, "debian", "10.13").as_deref(), Some("10"));
+        assert_eq!(cycle(&ubuntu, "ubuntu", "FoCaL").as_deref(), Some("20.04"));
+        assert_eq!(cycle(&ubuntu, "ubuntu", "20.04").as_deref(), Some("20.04"));
+        assert_eq!(cycle(&debian, "debian", "stable"), None);
+        assert_eq!(cycle(&ubuntu, "ubuntu", "fossa"), None);
+        assert_eq!(cycle(&node, "nodejs", "argon"), None);
+    }
 }
