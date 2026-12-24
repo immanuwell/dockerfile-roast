@@ -3369,6 +3369,18 @@ fn eol_tag_returns_none_for_latest_and_digest() {
 }
 
 #[test]
+fn eol_tag_is_kept_when_a_digest_follows() {
+    use dockerfile_roast::linter::eol_tag_for_image;
+    assert_eq!(eol_tag_for_image("node:16@sha256:abc123"), Some("16".into()));
+    assert_eq!(eol_tag_for_image("node:16-slim@sha256:abc123"), Some("16".into()));
+    assert_eq!(
+        eol_tag_for_image("docker.io/library/debian:buster-slim@sha256:abc123"),
+        Some("buster".into())
+    );
+    assert_eq!(eol_tag_for_image("node:latest@sha256:abc123"), None);
+}
+
+#[test]
 fn eol_tag_returns_none_when_no_tag() {
     use dockerfile_roast::linter::{eol_tag_for_image};
     assert_eq!(eol_tag_for_image("node"), None);

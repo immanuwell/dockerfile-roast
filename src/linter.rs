@@ -452,11 +452,9 @@ pub fn eol_product_for_image(image: &str) -> Option<&'static str> {
 
 pub fn eol_tag_for_image(image: &str) -> Option<String> {
     let path_part = image.rsplit_once('/').map_or(image, |(_, r)| r);
-    // Digest-only references (image@sha256:...) have no tag
-    if path_part.contains('@') {
-        return None;
-    }
-    let (_, tag) = path_part.split_once(':')?;
+    // Digest-only references (image@sha256:...) have no tag; tag@digest keeps its tag
+    let name_and_tag = path_part.split('@').next().unwrap_or(path_part);
+    let (_, tag) = name_and_tag.split_once(':')?;
     if tag.eq_ignore_ascii_case("latest") || tag.eq_ignore_ascii_case("edge") {
         return None;
     }
@@ -490,7 +488,17 @@ fn find_eol_entry<'a>(cycles: &'a [serde_json::Value], tag: &str) -> Option<&'a 
         tag == cycle
             || tag.starts_with(&format!("{cycle}."))
             || tag.starts_with(&format!("{cycle}-"))
+            || is_codename_of(e, tag)
     })
+}
+
+/// Debian and Ubuntu tags usually use the codename, such as `debian:bullseye` or
+/// `ubuntu:focal`. endoflife.date lists it as "Bullseye" or "Focal Fossa".
+fn is_codename_of(entry: &serde_json::Value, tag: &str) -> bool {
+    entry["codename"]
+        .as_str()
+        .and_then(|codename| codename.split_whitespace().next())
+        .is_some_and(|codename| codename.eq_ignore_ascii_case(tag))
 }
 
 fn is_eol_entry(entry: &serde_json::Value) -> bool {
@@ -1187,4 +1195,33 @@ fn contextualize_copy_all_findings(
 
 pub fn has_errors(findings: &[Finding]) -> bool {
     findings.iter().any(|f| f.severity == Severity::Error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_eol_entry;
+
+    #[test]
+    fn eol_entry_is_found_by_version_or_codename() {
+        let debian = [
+            serde_json::json!({"cycle": "12", "codename": "Bookworm"}),
+            serde_json::json!({"cycle": "10", "codename": "Buster"}),
+        ];
+        let ubuntu = [
+            serde_json::json!({"cycle": "22.04", "codename": "Jammy Jellyfish"}),
+            serde_json::json!({"cycle": "20.04", "codename": "Focal Fossa"}),
+        ];
+        let node = [serde_json::json!({"cycle": "16", "eol": "2023-09-11"})];
+        let cycle = |cycles: &[serde_json::Value], tag: &str| {
+            find_eol_entry(cycles, tag).map(|entry| entry["cycle"].as_str().unwrap().to_string())
+        };
+
+        assert_eq!(cycle(&debian, "buster").as_deref(), Some("10"));
+        assert_eq!(cycle(&debian, "10.13").as_deref(), Some("10"));
+        assert_eq!(cycle(&ubuntu, "focal").as_deref(), Some("20.04"));
+        assert_eq!(cycle(&ubuntu, "20.04").as_deref(), Some("20.04"));
+        assert_eq!(cycle(&debian, "stable"), None);
+        assert_eq!(cycle(&ubuntu, "fossa"), None);
+        assert_eq!(cycle(&node, "lts"), None);
+    }
 }
