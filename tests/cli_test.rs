@@ -2585,25 +2585,45 @@ fn image_checks_resolve_build_args_in_from() {
     fake_tool(
         &root,
         "grype",
-        r#"[ "$1" = node:16-slim ] || exit 1
+        r#"printf '%s\n' "$1" >> "$DROAST_SCAN_LOG"
+[ "$1" = node:16-slim ] || exit 1
 echo '{"matches":[{"vulnerability":{"id":"CVE-1","severity":"High","fix":{"state":"fixed"}}}]}'"#,
     );
     fake_tool(
         &root,
         "cosign",
-        r#"for last; do :; done; [ "$last" = node:16-slim ]"#,
+        r#"for last; do :; done
+printf '%s\n' "$last" >> "$DROAST_SIGNATURE_LOG"
+[ "$last" = node:16-slim ]"#,
     );
     let dockerfile = root.join("Dockerfile");
+    let scan_log = root.join("grype.log");
+    let signature_log = root.join("cosign.log");
 
     for (from, scanned) in [
         ("FROM node:16-slim", true),
         ("ARG NODE=16\nFROM node:${NODE}-slim", true),
         ("ARG NODE=16\nARG BASE=node:$NODE-slim\nFROM $BASE AS app\nFROM app", true),
-        ("ARG NODE\nFROM node:${NODE}-slim", false),
+        (
+            "ARG NODE=16\nARG BASE=node:$NODE-slim\nARG NODE=22\nFROM $BASE",
+            true,
+        ),
+        (
+            "ARG NODE=16\nARG STAGE=app\nFROM --platform=$BUILDPLATFORM node:$NODE-slim AS app\nFROM $STAGE\nFROM node:16-slim\nFROM scratch",
+            true,
+        ),
+        ("ARG NODE\nFROM node:${NODE}-slim AS app\nFROM app", false),
+        ("ARG NODE\nFROM node:${NODE:-16}", false),
+        ("ARG BASE=--invalid-option\nFROM $BASE", false),
+        ("FROM scratch\nARG NODE=16\nFROM node:${NODE}-slim", false),
     ] {
         std::fs::write(&dockerfile, format!("{from}\nCMD [\"node\"]\n")).unwrap();
+        std::fs::write(&scan_log, "").unwrap();
+        std::fs::write(&signature_log, "").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_droast"))
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .env("DROAST_SCAN_LOG", &scan_log)
+            .env("DROAST_SIGNATURE_LOG", &signature_log)
             .args([
                 "--security",
                 "--security-backend",
@@ -2618,6 +2638,11 @@ echo '{"matches":[{"vulnerability":{"id":"CVE-1","severity":"High","fix":{"state
             ])
             .output()
             .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let expected_image_log = if scanned { "node:16-slim\n" } else { "" };
+        for log in [&scan_log, &signature_log] {
+            assert_eq!(std::fs::read_to_string(log).unwrap(), expected_image_log, "{from}");
+        }
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let findings = result["findings"].as_array().unwrap();
         let expected = if scanned { 1 } else { 0 };
@@ -2628,6 +2653,7 @@ echo '{"matches":[{"vulnerability":{"id":"CVE-1","severity":"High","fix":{"state
             "{from}: {findings:?}"
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

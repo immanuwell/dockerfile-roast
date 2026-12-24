@@ -1219,9 +1219,9 @@ fn has_instr(instrs: &[Instruction], name: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FromArguments<'a> {
-    image: &'a str,
-    alias: Option<&'a str>,
+pub(crate) struct FromArguments<'a> {
+    pub(crate) image: &'a str,
+    pub(crate) alias: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1283,7 +1283,7 @@ fn final_runtime_state(instrs: &[Instruction]) -> Option<StageRuntimeState> {
 ///
 /// Keeping this in one place prevents rules from mistaking options such as
 /// `--platform=$BUILDPLATFORM` for the image or shifting the `AS` position.
-fn parse_from_arguments(arguments: &str) -> Option<FromArguments<'_>> {
+pub(crate) fn parse_from_arguments(arguments: &str) -> Option<FromArguments<'_>> {
     let mut tokens = arguments.split_whitespace();
     let image = tokens.find(|token| !token.starts_with("--"))?;
     let alias = match (tokens.next(), tokens.next()) {
@@ -1616,47 +1616,50 @@ fn image_uses_latest_tag(image: &str) -> bool {
         .any(|component| component.eq_ignore_ascii_case("latest"))
 }
 
-pub(crate) fn global_arg_defaults(instrs: &[Instruction]) -> std::collections::HashMap<String, String> {
-    instrs
+pub(crate) fn global_arg_defaults(
+    instrs: &[Instruction],
+) -> std::collections::HashMap<String, String> {
+    let mut defaults = std::collections::HashMap::new();
+    let assignments = instrs
         .iter()
         .take_while(|instruction| instruction.instruction != "FROM")
         .filter(|instruction| instruction.instruction == "ARG")
-        .filter_map(|instruction| instruction.words.first())
-        .filter_map(|word| word.value.split_once('='))
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect()
+        .flat_map(|instruction| &instruction.words)
+        .filter_map(|word| word.value.split_once('='));
+
+    // Docker expands each default using arguments already declared at that point.
+    for (name, value) in assignments {
+        if let Some(value) = expand_known_build_args(value, &defaults) {
+            defaults.insert(name.to_string(), value);
+        } else {
+            defaults.remove(name);
+        }
+    }
+    defaults
 }
 
 pub(crate) fn expand_known_build_args(
     value: &str,
     defaults: &std::collections::HashMap<String, String>,
 ) -> Option<String> {
-    let variable = Regex::new(
-        r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<plain>[A-Za-z_][A-Za-z0-9_]*))",
-    )
-    .expect("valid build argument regex");
-    let mut expanded = value.to_string();
-    for _ in 0..8 {
-        let mut unresolved = false;
-        let next = variable
-            .replace_all(&expanded, |captures: &regex::Captures<'_>| {
-                let name = captures
-                    .name("braced")
-                    .or_else(|| captures.name("plain"))
-                    .expect("variable capture exists")
-                    .as_str();
-                defaults.get(name).cloned().unwrap_or_else(|| {
-                    unresolved = true;
-                    captures[0].to_string()
-                })
-            })
-            .into_owned();
-        if next == expanded {
-            return (!unresolved).then_some(next);
-        }
-        expanded = next;
+    if !value.contains('$') {
+        return Some(value.to_string());
     }
-    (!expanded.contains('$')).then_some(expanded)
+
+    static VARIABLE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let variable = VARIABLE.get_or_init(|| {
+        Regex::new(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+            .expect("valid build argument regex")
+    });
+    let expanded = variable.replace_all(value, |captures: &regex::Captures<'_>| {
+        let name = captures
+            .get(1)
+            .or_else(|| captures.get(2))
+            .expect("variable capture exists")
+            .as_str();
+        defaults.get(name).cloned().unwrap_or_else(|| captures[0].to_string())
+    });
+    (!expanded.contains('$')).then(|| expanded.into_owned())
 }
 
 fn rule_running_as_root(instrs: &[Instruction], _raw: &str) -> Vec<Finding> {
