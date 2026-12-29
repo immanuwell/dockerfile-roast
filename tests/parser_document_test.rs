@@ -224,6 +224,42 @@ fn quoted_and_json_heredoc_markers_do_not_start_bodies() {
 }
 
 #[test]
+fn here_strings_and_shifts_do_not_start_heredoc_bodies() {
+    let source = concat!(
+        "FROM debian:12\n",
+        "RUN cat <<< \"hi\"\n",
+        "RUN cat <<<hi\n",
+        "RUN echo $((1<<20))\n",
+        "RUN cat<<EOF\n",
+        "RUN echo prefix\\ <<EOF\n",
+        "COPY --chmod=777 app /app\n",
+    );
+    let document = parse_document(source);
+
+    assert!(
+        document.diagnostics.is_empty(),
+        "{:?}",
+        document.diagnostics
+    );
+    assert!(document
+        .instructions
+        .iter()
+        .all(|instruction| instruction.heredocs.is_empty()));
+    assert_eq!(document.instructions.len(), 7);
+    assert_eq!(document.instructions[6].instruction, "COPY");
+}
+
+#[test]
+fn heredoc_marker_can_follow_unicode_whitespace() {
+    let source = "FROM debian:12\nRUN cat\u{a0}<<EOF\ntext\nEOF\nCMD [\"sh\"]\n";
+    let document = parse_document(source);
+
+    assert!(document.diagnostics.is_empty(), "{:?}", document.diagnostics);
+    assert_eq!(document.instructions.len(), 3);
+    assert_eq!(document.instructions[1].heredocs[0].content, "text\n");
+}
+
+#[test]
 fn syntax_failures_are_recoverable_and_have_source_locations() {
     let source =
         "# escape=x\n# escape=\\\nFROM\nNOTREAL value\nCOPY [\"broken\"\nRUN <<EOF\nbody\n";
