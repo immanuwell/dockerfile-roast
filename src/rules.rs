@@ -990,7 +990,7 @@ fn global_args(instrs: &[Instruction]) -> std::collections::HashSet<String> {
         .iter()
         .take_while(|instruction| instruction.instruction != "FROM")
         .filter(|instruction| instruction.instruction == "ARG")
-        .filter_map(|instruction| instruction.words.first())
+        .flat_map(|instruction| &instruction.words)
         .map(|word| {
             word.value
                 .split('=')
