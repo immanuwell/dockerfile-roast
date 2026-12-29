@@ -2894,6 +2894,15 @@ fn docker_variable_checks_distinguish_declared_and_undefined_variables() {
 }
 
 #[test]
+fn df086_accepts_every_variable_declared_by_one_arg() {
+    let findings = lint("ARG REPO=alpine TAG=3.20\nFROM ${REPO}:${TAG}\n");
+    assert!(no_rule(&findings, "DF086"));
+
+    let findings = lint("ARG REPO=alpine TAG=3.20\nFROM ${REPO}:${VERSION}\n");
+    assert!(has_rule(&findings, "DF086"));
+}
+
+#[test]
 fn df088_accepts_allowed_label_key_characters() {
     let df = "FROM alpine:3.20\nLABEL org.example/app_name-v1=value plain.key=value\n";
     assert!(no_rule(&lint(df), "DF088"));
