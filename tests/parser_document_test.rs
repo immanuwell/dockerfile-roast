@@ -224,6 +224,24 @@ fn quoted_and_json_heredoc_markers_do_not_start_bodies() {
 }
 
 #[test]
+fn here_strings_and_shifts_do_not_start_heredoc_bodies() {
+    let source =
+        "FROM debian:12\nRUN cat <<< \"hi\"\nRUN cat <<<hi\nRUN echo $((1<<20))\nCMD [\"sh\"]\n";
+    let document = parse_document(source);
+
+    assert!(
+        document.diagnostics.is_empty(),
+        "{:?}",
+        document.diagnostics
+    );
+    assert!(document
+        .instructions
+        .iter()
+        .all(|instruction| instruction.heredocs.is_empty()));
+    assert_eq!(document.instructions.len(), 5);
+}
+
+#[test]
 fn syntax_failures_are_recoverable_and_have_source_locations() {
     let source =
         "# escape=x\n# escape=\\\nFROM\nNOTREAL value\nCOPY [\"broken\"\nRUN <<EOF\nbody\n";

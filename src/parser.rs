@@ -1063,6 +1063,12 @@ fn find_heredocs(
         while marker_start > 0 && text[marker_start - 1].is_ascii_digit() {
             marker_start -= 1;
         }
+        // BuildKit only accepts a marker at the start of a word, which leaves
+        // here-strings (`<<<`) and shifts (`$((1<<20))`) to the shell.
+        if marker_start > 0 && !text[marker_start - 1].is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
         let file_descriptor = (marker_start < index)
             .then(|| logical.text[marker_start..index].parse::<u32>().ok())
             .flatten();
