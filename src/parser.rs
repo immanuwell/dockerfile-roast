@@ -351,7 +351,7 @@ pub fn parse_document(content: &str) -> Dockerfile {
         let mut body_cursor = current + 1;
         let can_contain_heredoc = can_contain_heredoc(&keyword, &command, &form);
         let heredoc_seeds = if can_contain_heredoc {
-            find_heredocs(&logical, &lines, escape)
+            find_heredocs(&logical, &lexed_words, &lines, escape)
         } else {
             Vec::new()
         };
@@ -1026,6 +1026,7 @@ struct HeredocSeed {
 
 fn find_heredocs(
     logical: &LogicalBuffer,
+    words: &[LexedWord],
     lines: &[PhysicalLine<'_>],
     escape: char,
 ) -> Vec<HeredocSeed> {
@@ -1063,9 +1064,12 @@ fn find_heredocs(
         while marker_start > 0 && text[marker_start - 1].is_ascii_digit() {
             marker_start -= 1;
         }
-        // BuildKit only accepts a marker at the start of a word, which leaves
-        // here-strings (`<<<`) and shifts (`$((1<<20))`) to the shell.
-        if marker_start > 0 && !text[marker_start - 1].is_ascii_whitespace() {
+        // BuildKit only accepts a marker at the start of a word. Use the
+        // lexer so escaped whitespace stays inside a word.
+        if words
+            .binary_search_by_key(&marker_start, |word| word.logical_start)
+            .is_err()
+        {
             index += 1;
             continue;
         }
