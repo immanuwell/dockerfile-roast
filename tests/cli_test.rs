@@ -2426,6 +2426,88 @@ fn df096_clear_when_no_dockerignore() {
     );
 }
 
+#[test]
+fn df096_clear_on_allowlist_dockerignore() {
+    let root = policy_fixture("df096-allowlist");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM alpine:3.19\nCOPY . /app\nCMD [\"app\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".dockerignore"),
+        "*\n!Dockerfile\n!.dockerignore\n!entrypoint.sh\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF096",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        result["findings"].as_array().unwrap().is_empty(),
+        "DF096 should not fire on safe allowlist .dockerignore, got: {result}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn df096_fires_when_allowlist_re_includes_sensitive_files() {
+    let root = policy_fixture("df096-allowlist-unsafe");
+    let dockerfile = root.join("Dockerfile");
+    std::fs::write(
+        &dockerfile,
+        "FROM alpine:3.19\nCOPY . /app\nCMD [\"app\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".dockerignore"),
+        "*\n!Dockerfile\n!.env\n!**/*.key\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_droast"))
+        .args([
+            "--only",
+            "DF096",
+            "--format",
+            "json",
+            "--no-fail",
+            dockerfile.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = result["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{result}");
+    let msg = findings[0]["message"].as_str().unwrap();
+    assert!(msg.contains(".env") && msg.contains("*.key"), "{msg}");
+    assert!(
+        !msg.contains(".git") && !msg.contains("*.pem") && !msg.contains("id_rsa"),
+        "{msg}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 // ─── DF100: EOL base image (--check-eol) ─────────────────────────────────────
 
 #[test]
