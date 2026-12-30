@@ -8,6 +8,9 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
+#[cfg(not(target_family = "wasm"))]
+mod lsp;
+
 use anyhow::{Context as _, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
@@ -171,6 +174,10 @@ enum Commands {
         #[arg(long)]
         show_all: bool,
     },
+
+    /// Run the local editor language server over stdin and stdout
+    #[cfg(not(target_family = "wasm"))]
+    Lsp,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -459,6 +466,8 @@ fn main() -> Result<()> {
         Some(Commands::Recommend { files, show_all }) => {
             return cmd_recommend(files, *show_all);
         }
+        #[cfg(not(target_family = "wasm"))]
+        Some(Commands::Lsp) => return lsp::run(&cli),
         None => {}
     }
 

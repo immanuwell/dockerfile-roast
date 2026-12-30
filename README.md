@@ -34,9 +34,27 @@ think of it as code review from a senior dev who's seen too many prod incidents 
 
 the span-aware parser understands heredocs, parser and escape directives, shell and JSON forms, BuildKit flags such as `RUN --mount`, Windows paths, and PowerShell — and reports malformed Dockerfile syntax as `DF071`.
 
-## vs code extension
+## Build editor support from source
 
-install from the marketplace and get inline squiggles as you type:
+Build one local `droast` executable and use it across your editors. Start in a checkout of this repository with Rust and Cargo installed.
+
+```bash
+cargo install --path . --locked
+droast --version
+```
+
+| Editor | From this checkout |
+|---|---|
+| VS Code, Cursor, Windsurf, VSCodium | Compile [`vscode-extension/`](vscode-extension/) and open it in an Extension Development Host or install a locally built VSIX. [Setup](DOCS.md#build-the-vs-code-extension-from-source) |
+| Zed | Install [`editors/zed/`](editors/zed/) as a dev extension and enable `droast` for Dockerfiles. [Setup](DOCS.md#zed) |
+| Neovim | Add [`nvim/`](nvim/) from the checkout to your runtime path. [Setup](DOCS.md#neovim) |
+| Helix and other LSP clients | Start `droast lsp` over stdio for live Dockerfile diagnostics. [Setup](DOCS.md#helix-and-other-editors) |
+
+You can review the [linter](src/linter.rs), [language server](src/lsp.rs), and editor code in the same checkout. The source installs use your local executable and work without a droast Marketplace or release download.
+
+## VS Code extension
+
+Install from the Marketplace to get inline diagnostics with a bundled binary.
 
 ![VS Code](https://img.shields.io/badge/VSCode-007ACC?logo=visualstudiocode&logoColor=white&style=flat)
 
@@ -46,7 +64,7 @@ install from the marketplace and get inline squiggles as you type:
 code --install-extension ImmanuelTikhonov.droast
 ```
 
-the binary is bundled — no separate install needed. findings appear in real time with roast messages on hover.
+For a local executable, see the [source build instructions](DOCS.md#build-the-vs-code-extension-from-source).
 
 ## neovim extension
 
@@ -144,9 +162,7 @@ To scan files or a repository, explicitly mount the directory into the sandbox:
 wasmer run --volume "$PWD:/workspace" immanuwell/droast -- /workspace
 ```
 
-**VS Code**: use the [extension](#vs-code-extension). the binary is included.
-
-**Neovim**: use the [plugin](#neovim-extension). it needs `droast` on `PATH`.
+**Editors**: choose a [source install](#build-editor-support-from-source), the [VS Code Marketplace extension](#vs-code-extension), or the [Neovim plugin installer](#neovim-extension).
 
 **GitHub Actions**:
 

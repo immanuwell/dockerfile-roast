@@ -1,4 +1,5 @@
 /target
+/editors/zed/target
 /docs/pkg
 
 # Dockerfiles rehydrated by corpus/rehydrate.sh. They stay under their

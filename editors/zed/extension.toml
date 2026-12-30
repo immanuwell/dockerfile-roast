@@ -1,0 +1,12 @@
+id = "droast"
+name = "droast"
+description = "Dockerfile diagnostics using your local droast executable"
+version = "0.1.0"
+schema_version = 1
+authors = ["dockerfile-roast contributors"]
+repository = "https://github.com/immanuwell/dockerfile-roast"
+
+[language_servers.droast]
+name = "droast"
+languages = ["Dockerfile"]
+opt_in_languages = ["Dockerfile"]

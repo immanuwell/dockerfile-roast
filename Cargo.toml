@@ -53,5 +53,10 @@ sha2 = "0.10"
 similar = "2"
 ureq = { version = "2", features = ["json"] }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+lsp-server = "0.10"
+lsp-types = "0.97"
+url = "2"
+
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = "0.2"

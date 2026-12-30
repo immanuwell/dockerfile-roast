@@ -222,7 +222,15 @@ impl DroastConfig {
 
     /// Discover and strictly validate the nearest default config file.
     pub fn try_load() -> anyhow::Result<Self> {
-        match Self::find() {
+        match std::env::current_dir() {
+            Ok(dir) => Self::try_load_from(&dir),
+            Err(_) => Ok(Self::default()),
+        }
+    }
+
+    /// Discover the nearest default config from the given directory.
+    pub fn try_load_from(directory: &Path) -> anyhow::Result<Self> {
+        match Self::find_from(directory) {
             Some(path) => Self::load_from(&path),
             None => Ok(Self::default()),
         }
@@ -363,10 +371,6 @@ impl DroastConfig {
             validate_settings(&path_override.settings, "path override")?;
         }
         Ok(())
-    }
-
-    fn find() -> Option<PathBuf> {
-        Self::find_from(&std::env::current_dir().ok()?)
     }
 
     fn find_from(start: &Path) -> Option<PathBuf> {

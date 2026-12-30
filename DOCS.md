@@ -25,7 +25,11 @@ Use this guide as a quick reference. Every section favors copy-paste examples ov
 - [Local development workflows](#local-development-workflows)
 - [Docker and container usage](#docker-and-container-usage)
 - [Wasmer and WASI](#wasmer-and-wasi)
-- [VS Code](#vs-code)
+- [Editor integrations](#editor-integrations)
+  - [VS Code](#vs-code)
+  - [Zed](#zed)
+  - [Neovim](#neovim)
+  - [Helix and other editors](#helix-and-other-editors)
 - [Web version](#web-version)
 - [Rust library](#rust-library)
 - [Parser API](#parser-api)
@@ -185,13 +189,9 @@ wasmer run --volume "$PWD:/workspace" immanuwell/droast -- \
   --config /workspace/droast.toml /workspace
 ```
 
-### Install the VS Code extension
+### Install editor support
 
-```bash
-code --install-extension ImmanuelTikhonov.droast
-```
-
-See [VS Code](#vs-code) for settings.
+See [Editor integrations](#editor-integrations) for local builds and published packages.
 
 ## What droast understands
 
@@ -2181,23 +2181,131 @@ Build and validate the package locally:
 wasmer run target/wasmer/droast.webc -- --version
 ```
 
-## VS Code
+## Editor integrations
+
+The source installation uses a native `droast` executable that you can share across editors. Clone the repository and, if you want to pin the source, check out the revision you reviewed before building.
+
+```bash
+git clone https://github.com/immanuwell/dockerfile-roast.git
+cd dockerfile-roast
+cargo install --path . --locked
+droast --version
+```
+
+With a default Cargo installation, the binary is in `~/.cargo/bin` on macOS and Linux or `%USERPROFILE%\.cargo\bin` on Windows. Make that directory available to your editor on `PATH`, or use the editor's absolute executable path setting. For a remote editor host, build or install the native executable on that host.
+
+For Zed or another LSP client, `droast lsp --help` checks that your editor's executable has the language server.
+
+For a source review, start with the [Rust manifest](Cargo.toml), [lockfile](Cargo.lock), [linter](src/linter.rs), and [language server](src/lsp.rs). The editor code is in [`vscode-extension/`](vscode-extension/), [`editors/zed/`](editors/zed/), and [`nvim/`](nvim/). Cargo and the extension's TypeScript build use committed dependency lockfiles. Initial builds may fetch toolchains or dependencies. The integrations run the linter locally and can use the executable you built.
+
+### VS Code
 
 The extension shows findings as editor diagnostics while Dockerfiles are edited.
 
-Install it:
+Install the Marketplace build for a bundled executable.
 
 ```bash
 code --install-extension ImmanuelTikhonov.droast
 ```
 
-## Neovim
+#### Build the VS Code extension from source
+
+Use [Bun](https://bun.sh/docs/installation) to install the extension's locked dependencies and compile the TypeScript from the repository root.
+
+```bash
+cd vscode-extension
+bun install --frozen-lockfile
+bun run compile
+```
+
+From that directory, launch an Extension Development Host to load the compiled source directly. Open a Dockerfile in the new window to see diagnostics.
+
+```bash
+code --extensionDevelopmentPath="$PWD"
+```
+
+For a regular installation, create a local VSIX from the same directory in a clean checkout. This step also requires Node.js 20 or newer with npm.
+
+```bash
+npx --yes @vscode/vsce@3.9.1 package --no-dependencies --out droast-local.vsix
+code --install-extension droast-local.vsix --force
+```
+
+You can also choose **Extensions: Install from VSIX** in the editor. For Cursor, Windsurf, or VSCodium, use the VSIX installer in that editor, or substitute `cursor`, `windsurf`, or `codium` for the `code` CLI. Repeat the compile and install steps after updating the checkout. A local VSIX uses the same extension ID as the Marketplace build. If you want to keep your own build installed, disable auto-updates for the extension.
+
+The source build looks for `droast` on the extension host's `PATH`. When the editor cannot see Cargo's bin directory, set `droast.executablePath` in your user settings to the full path of the binary you built. Use `droast.exe` on Windows.
+
+#### VS Code settings
+
+In your editor settings or `.vscode/settings.json`:
+
+```json
+{
+  "droast.enable": true,
+  "droast.executablePath": "",
+  "droast.minSeverity": "warning",
+  "droast.skipRules": ["DF012", "DF022"],
+  "droast.noRoast": true
+}
+```
+
+| Setting | Purpose |
+|---|---|
+| `droast.enable` | Enable or disable linting |
+| `droast.executablePath` | Use a specific executable path. Supports `~` and `${userHome}` |
+| `droast.minSeverity` | Select `info`, `warning`, or `error` |
+| `droast.skipRules` | Suppress rule IDs |
+| `droast.noRoast` | Show technical text only |
+
+Leave `droast.executablePath` empty to use the bundled executable when present or a `droast` executable on `PATH`.
+
+### Zed
+
+1. Install Zed's [Dockerfile extension](https://zed.dev/extensions/dockerfile) for language recognition and highlighting.
+2. Install Rust through rustup and make the WASI component target available with `rustup target add wasm32-wasip2`.
+3. Open the command palette, run **zed: install dev extension**, and choose the [`editors/zed/`](editors/zed/) directory from this checkout. Zed builds the adapter locally.
+4. Add `droast` to the Dockerfile language servers in your Zed settings. The wildcard keeps the existing Dockerfile servers enabled.
+
+```json
+{
+  "languages": {
+    "Dockerfile": {
+      "language_servers": ["droast", "..."]
+    }
+  }
+}
+```
+
+Open a file recognized as Dockerfile, such as `Dockerfile` or `Containerfile`, in a [trusted worktree](https://zed.dev/docs/worktree-trust). The adapter starts `droast lsp` using your worktree's `PATH`. If your editor has a different environment from your terminal, add an absolute binary path to the same settings file.
+
+```json
+{
+  "lsp": {
+    "droast": {
+      "binary": {
+        "path": "/absolute/path/to/droast",
+        "arguments": ["lsp"]
+      }
+    }
+  }
+}
+```
+
+After updating the checkout, run **zed: rebuild dev extension** for Droast and reinstall the CLI if its source changed.
+
+### Neovim
 
 The bundled dependency-free plugin publishes Droast findings through Neovim's
 native diagnostics API. It provides `:DroastLint`, `:DroastQuickfix`, and
 lint-on-save for Dockerfile and Containerfile names.
 
-Install it without a plugin manager:
+To load it directly from your checkout, add its `nvim/` directory to the runtime path in your `init.lua`.
+
+```lua
+vim.opt.runtimepath:prepend("/absolute/path/to/dockerfile-roast/nvim")
+```
+
+You can also install it without a plugin manager using the checkout installer.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/immanuwell/dockerfile-roast/main/scripts/install-neovim-extension.sh | sh
@@ -2225,29 +2333,23 @@ Run the headless integration test with Neovim 0.9 or newer:
 scripts/test-neovim-extension.sh
 ```
 
-### Settings
+### Helix and other editors
 
-`.vscode/settings.json`:
+Configure any LSP client that supports a custom stdio server to start `droast` with the single argument `lsp` for its Dockerfile language or filetype. You can keep your editor's existing language server for features such as formatting and completion.
 
-```json
-{
-  "droast.enable": true,
-  "droast.executablePath": "",
-  "droast.minSeverity": "warning",
-  "droast.skipRules": ["DF012", "DF022"],
-  "droast.noRoast": true
-}
+For [Helix](https://docs.helix-editor.com/master/languages.html), add this to your `languages.toml`. If you already have a Dockerfile language block, add `"droast"` to its server list.
+
+```toml
+[language-server.droast]
+command = "droast"
+args = ["lsp"]
+
+[[language]]
+name = "dockerfile"
+language-servers = ["droast"]
 ```
 
-| Setting | Purpose |
-|---|---|
-| `droast.enable` | Enable or disable linting |
-| `droast.executablePath` | Use a specific executable path; `~` and `${userHome}` are supported |
-| `droast.minSeverity` | Select `info`, `warning`, or `error` |
-| `droast.skipRules` | Suppress rule IDs |
-| `droast.noRoast` | Show technical text only |
-
-Leave `droast.executablePath` empty to use the bundled executable or a `droast` executable on `PATH`.
+The native `droast lsp` command publishes rule IDs, severity, and ranges for the open buffer, including unsaved changes. It reads the nearest project configuration for file-backed buffers and applies path overrides. Live diagnostics cover local Dockerfile rules and policy. Use the CLI for build-context checks, ShellCheck, registry checks, and fixes. If your editor supports running external tools but has no LSP client, run `droast --format json --no-fail Dockerfile` and map the findings to its diagnostic format.
 
 ## Web version
 
