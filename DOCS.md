@@ -492,6 +492,8 @@ droast checks in this order:
 
 A Dockerfile-specific ignore file takes precedence. Missing, empty, comment-only, and negation-only files are considered ineffective.
 
+`DF096` checks representative sensitive paths against the effective ignore file. It accounts for matching order and common `!` exceptions in allowlists and denylists. Results describe pattern coverage rather than an inventory of files in the build context.
+
 Recommended starting point:
 
 ```dockerignore

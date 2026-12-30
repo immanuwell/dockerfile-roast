@@ -900,33 +900,7 @@ pub fn ignored_copy_sources(
         return Ok(Vec::new());
     };
     let ignorefile_content = std::fs::read_to_string(&ignorefile)?;
-    // BuildKit walks each path from the context root down and applies the
-    // patterns in order at every level; a pattern that matched a parent
-    // directory still matches below it, and the last match decides. Git
-    // instead lets the deepest match win, so `**` followed by `!src` would
-    // exclude `src/app.py`, which BuildKit sends. Keep one matcher per
-    // pattern so the order can be applied here.
-    let mut matchers = Vec::new();
-    for (index, line) in ignorefile_content.lines().enumerate() {
-        let line = if index == 0 {
-            line.trim_start_matches('\u{feff}')
-        } else {
-            line
-        };
-        let pattern = anchor_ignore_pattern(line);
-        if pattern.is_empty() || pattern.starts_with('#') {
-            continue;
-        }
-        let (negated, body) = match pattern.strip_prefix('!') {
-            Some(body) => (true, body.to_string()),
-            None => (false, pattern),
-        };
-        let mut builder = GitignoreBuilder::new(context);
-        builder
-            .add_line(Some(ignorefile.clone()), &body)
-            .map_err(std::io::Error::other)?;
-        matchers.push((builder.build().map_err(std::io::Error::other)?, negated));
-    }
+    let matchers = build_ignore_matchers(context, &ignorefile, &ignorefile_content, false)?;
     let root_excluded = context_root_excluded(&ignorefile_content);
     let content = std::fs::read_to_string(dockerfile)?;
     let document = crate::parser::parse_document(&content);
@@ -980,21 +954,101 @@ pub fn ignored_copy_sources(
     Ok(ignored)
 }
 
-/// Whether `cleaned` is excluded, following BuildKit's
+/// Build ordered single-pattern matchers anchored at the build-context root.
+/// BuildKit walks each path from the context root down and applies the
+/// patterns in order at every level; a pattern that matched a parent
+/// directory still matches below it, and the last match decides. Git
+/// instead lets the deepest match win, so `**` followed by `!src` would
+/// exclude `src/app.py`, which BuildKit sends. Keeping one matcher per
+/// pattern lets `evaluate_ignore_patterns` apply BuildKit's order.
+fn build_ignore_matchers(
+    context: &Path,
+    ignorefile: &Path,
+    content: &str,
+    coverage_check: bool,
+) -> std::io::Result<Vec<(Gitignore, bool)>> {
+    let mut matchers = Vec::new();
+    for (index, line) in content.lines().enumerate() {
+        let line = if index == 0 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
+        let pattern = anchor_ignore_pattern(line);
+        if pattern.is_empty() || pattern.starts_with('#') {
+            continue;
+        }
+        let (negated, body) = match pattern.strip_prefix('!') {
+            Some(body) => (true, body),
+            None => (false, pattern.as_str()),
+        };
+        let docker_pattern;
+        let body = if coverage_check && body.contains(['{', '}']) {
+            // BuildKit treats braces as literals. Globset can interpret them
+            // as alternation or reject the entire pattern.
+            docker_pattern = escape_literal_braces(body);
+            &docker_pattern
+        } else {
+            body
+        };
+        let mut builder = GitignoreBuilder::new(context);
+        let built = builder
+            .add_line(Some(ignorefile.to_path_buf()), body)
+            .and_then(|b| b.build());
+        match built {
+            Ok(matcher) => matchers.push((matcher, negated)),
+            Err(_) if coverage_check => continue,
+            Err(err) => return Err(std::io::Error::other(err)),
+        }
+    }
+    Ok(matchers)
+}
+
+fn escape_literal_braces(pattern: &str) -> String {
+    let mut result = String::new();
+    let mut escaped = false;
+    let mut in_class = false;
+    for character in pattern.chars() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '{' | '}' if !in_class => result.push('\\'),
+            _ => {}
+        }
+        result.push(character);
+    }
+    result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IgnoreDecision {
+    Unmatched,
+    Excluded,
+    ReIncluded,
+}
+
+/// Evaluate `cleaned` against ordered ignore matchers, following BuildKit's
 /// `MatchesUsingParentResults`: each level of the path sees the patterns in
 /// order, a pattern that matched the parent directory matches again, and a
 /// pattern is only tried when it could change the result so far.
-fn excluded_by_patterns(context: &Path, matchers: &[(Gitignore, bool)], cleaned: &str) -> bool {
+fn evaluate_ignore_patterns(
+    context: &Path,
+    matchers: &[(Gitignore, bool)],
+    cleaned: &str,
+) -> IgnoreDecision {
     let mut parent_matched = vec![false; matchers.len()];
-    let mut excluded = false;
+    let mut decision = IgnoreDecision::Unmatched;
     let mut prefix = PathBuf::from(context);
     for component in cleaned.split('/').filter(|part| !part.is_empty()) {
         prefix.push(component);
-        excluded = false;
+        decision = IgnoreDecision::Unmatched;
         let mut matched_here = vec![false; matchers.len()];
         for (index, (matcher, negated)) in matchers.iter().enumerate() {
             let mut matched = parent_matched[index];
             if !matched {
+                let excluded = decision == IgnoreDecision::Excluded;
                 if *negated != excluded {
                     continue;
                 }
@@ -1004,12 +1058,21 @@ fn excluded_by_patterns(context: &Path, matchers: &[(Gitignore, bool)], cleaned:
             }
             matched_here[index] = matched;
             if matched {
-                excluded = !negated;
+                decision = if *negated {
+                    IgnoreDecision::ReIncluded
+                } else {
+                    IgnoreDecision::Excluded
+                };
             }
         }
         parent_matched = matched_here;
     }
-    excluded
+    decision
+}
+
+/// Whether `cleaned` is excluded by `matchers` under BuildKit semantics.
+fn excluded_by_patterns(context: &Path, matchers: &[(Gitignore, bool)], cleaned: &str) -> bool {
+    evaluate_ignore_patterns(context, matchers, cleaned) == IgnoreDecision::Excluded
 }
 
 /// Docker matches every ignore pattern against the whole path from the
@@ -1026,6 +1089,9 @@ fn anchor_ignore_pattern(line: &str) -> String {
         None => ("", pattern),
     };
     let body = body.trim_start_matches("./").trim_start_matches('/');
+    if body.is_empty() {
+        return String::new();
+    }
     format!("{negation}/{body}")
 }
 
@@ -1388,10 +1454,38 @@ fn relative_to_current_directory(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Sensitive categories checked by DF096: `(label, coverage_probes, re_include_probes)`.
+/// A category is protected when at least one coverage probe is excluded and no
+/// probe (including extra probes for specific or wildcard negations such as
+/// `!.env.local`, `!*/*.key`, or `!*/.ssh/`) is re-included by a later `!` pattern.
+const SENSITIVE_CATEGORIES: [(&str, &[&str], &[&str]); 5] = [
+    (
+        ".env",
+        &[".env", ".env.__droast__"],
+        &[".env.local", "__droast__/.env", "__droast__/.env.__droast__"],
+    ),
+    (
+        ".git",
+        &[".git", ".git/__droast__"],
+        &[".git/HEAD", "__droast__/.git", "__droast__/.git/__droast__"],
+    ),
+    ("*.pem", &["__droast__.pem"], &["__droast__/cert.pem"]),
+    ("*.key", &["__droast__.key"], &["__droast__/server.key"]),
+    (
+        "id_rsa / id_ed25519",
+        &["id_rsa", "id_ed25519", ".ssh/id_rsa", ".ssh/id_ed25519"],
+        &[
+            "__droast__/id_rsa",
+            "__droast__/id_ed25519",
+            "__droast__/.ssh/id_rsa",
+            "__droast__/.ssh/id_ed25519",
+        ],
+    ),
+];
 
 /// Return sensitive file categories missing from the effective .dockerignore.
-/// Returns an empty vec when the file excludes everything (catch-all pattern)
-/// or when there is no effective ignore file.
+/// Checks representative paths and common exceptions in the ignore rules.
+/// Returns an empty vec when there is no effective ignore file.
 pub fn dockerignore_sensitive_gaps(
     dockerfile: &std::path::Path,
     context: &std::path::Path,
@@ -1401,36 +1495,72 @@ pub fn dockerignore_sensitive_gaps(
         return Ok(vec![]);
     };
     let content = std::fs::read_to_string(&ignorefile)?;
-    if context_root_excluded(&content) {
-        return Ok(vec![]);
-    }
-    Ok(sensitive_gaps_in_content(&content))
+    let matchers = build_ignore_matchers(context, &ignorefile, &content, true)?;
+    // Named directories and filename prefixes in exceptions can miss the
+    // generic probes. Derive representative names for those exceptions as well.
+    let exceptions: Vec<_> = content
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('!'))
+        .filter(|pattern| !pattern.contains(['[', '\\']))
+        .map(|pattern| {
+            clean_context_path(pattern.trim())
+                .trim_start_matches('/')
+                .replace('*', "__droast__")
+                .replace('?', "x")
+        })
+        .filter_map(|path| sensitive_path_category(&path).map(|category| (category, path)))
+        .collect();
+    Ok(sensitive_gaps_for_matchers(context, &matchers, &exceptions))
 }
 
-fn sensitive_gaps_in_content(content: &str) -> Vec<&'static str> {
-    let lines: std::collections::HashSet<String> = content
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
-    let has_any = |patterns: &[&str]| patterns.iter().any(|p| lines.contains(*p));
-    let mut missing = Vec::new();
-    if !has_any(&[".env", ".env*", ".env.*", "**/.env", "**/.env.*"]) {
-        missing.push(".env");
+fn sensitive_path_category(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next()?;
+    if path.split('/').any(|component| component == ".git") {
+        Some(".git")
+    } else if name == ".env"
+        || (name.starts_with(".env.")
+            && !matches!(name, ".env.example" | ".env.sample" | ".env.template" | ".env.dist"))
+    {
+        Some(".env")
+    } else if name.ends_with(".pem") {
+        Some("*.pem")
+    } else if name.ends_with(".key") {
+        Some("*.key")
+    } else if matches!(name, "id_rsa" | "id_ed25519" | ".ssh") {
+        Some("id_rsa / id_ed25519")
+    } else {
+        None
     }
-    if !has_any(&[".git", ".git/", "**/.git", "**/.git/"]) {
-        missing.push(".git");
-    }
-    if !has_any(&["*.pem", "**/*.pem"]) {
-        missing.push("*.pem");
-    }
-    if !has_any(&["*.key", "**/*.key"]) {
-        missing.push("*.key");
-    }
-    if !has_any(&["id_rsa", "**/id_rsa", ".ssh", ".ssh/"]) {
-        missing.push("id_rsa / id_ed25519");
-    }
-    missing
+}
+
+fn sensitive_gaps_for_matchers(
+    context: &Path,
+    matchers: &[(Gitignore, bool)],
+    exceptions: &[(&str, String)],
+) -> Vec<&'static str> {
+    SENSITIVE_CATEGORIES
+        .iter()
+        .filter_map(|&(label, coverage, re_include)| {
+            let mut covered = false;
+            for probe in coverage {
+                match evaluate_ignore_patterns(context, matchers, probe) {
+                    IgnoreDecision::Excluded => covered = true,
+                    IgnoreDecision::ReIncluded => return Some(label),
+                    IgnoreDecision::Unmatched => {}
+                }
+            }
+            let gap = !covered
+                || re_include.iter().any(|probe| {
+                    evaluate_ignore_patterns(context, matchers, probe) == IgnoreDecision::ReIncluded
+                })
+                || exceptions.iter().any(|(category, path)| {
+                    *category == label
+                        && evaluate_ignore_patterns(context, matchers, path) != IgnoreDecision::Excluded
+                });
+            gap.then_some(label)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1574,6 +1704,72 @@ mod tests {
         assert_eq!(
             unignored_common_copy_all_hazards(&dockerfile, &root, ContainerEngine::Docker).unwrap(),
             Some(Vec::new())
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn dockerignore_sensitive_gaps_evaluates_allowlists_and_negations() {
+        use super::{dockerignore_sensitive_gaps, ContainerEngine};
+
+        let all = vec![".env", ".git", "*.pem", "*.key", "id_rsa / id_ed25519"];
+        let root = std::env::temp_dir().join(format!("droast-df096-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dockerfile = root.join("Dockerfile");
+        std::fs::write(&dockerfile, "FROM alpine:3.20\nCOPY . /app\n").unwrap();
+
+        for (name, content, expected) in [
+            ("allowlist-files", "*\n!Dockerfile\n!.dockerignore\n!entrypoint.sh\n", vec![]),
+            ("allowlist-double-star-dir", "**\n!src/\n!Dockerfile\n", vec![]),
+            ("allowlist-safe-lookalikes", "*\n!.env.example\n!.ssh/id_rsa.pub\n", vec![]),
+            ("allowlist-reinclude-env", "*\n!.env\n", vec![".env"]),
+            ("allowlist-reinclude-git", "*\n!.git/\n", vec![".git"]),
+            ("allowlist-reinclude-key", "*\n!**/*.key\n", vec!["*.key"]),
+            ("allowlist-reinclude-child-key", "*\n!*/*.key\n", vec!["*.key"]),
+            ("allowlist-reinclude-ssh", "*\n!.ssh/\n", vec!["id_rsa / id_ed25519"]),
+            ("allowlist-named-key", "*\n!secrets/deploy.key\n", vec!["*.key"]),
+            ("allowlist-key-prefix", "*\n!secrets/deploy-*.key\n", vec!["*.key"]),
+            ("allowlist-named-env", "*\n!secrets/.env.prod\n", vec![".env"]),
+            ("allowlist-literal-brace", "*\n!{config.key\n", vec!["*.key"]),
+            ("allowlist-reexclude-named-key", "*\n!secrets/*.key\nsecrets/*.key\n", vec![]),
+            ("allowlist-reexclude-brace", "*\n!{config.key\n{config.key\n", vec![]),
+            ("allowlist-reexclude-after-negate", "*\n!.env\n.env\n", vec![]),
+            ("allowlist-negated-open", "*\n!*\n", all.clone()),
+            ("literal-unbalanced-brace", "tmp/{foo\nnode_modules/\n", all),
+            ("order-negate-before-exclude", "!.env\n.env\n.git\n*.pem\n*.key\nid_rsa\n", vec![]),
+            (
+                "order-negate-after-exclude",
+                ".env\n!.env\n.git\n*.pem\n*.key\nid_rsa\n",
+                vec![".env"],
+            ),
+            ("denylist-only-env-local", ".env.local\n.git\n*.pem\n*.key\nid_rsa\n", vec![".env"]),
+            ("denylist-id-ed25519", ".env\n.git/\n*.pem\n*.key\nid_ed25519\n", vec![]),
+            (
+                "denylist-single-key-and-cert",
+                ".env\n.git\ncert.pem\nserver.key\nid_ed25519\n",
+                vec!["*.pem", "*.key"],
+            ),
+        ] {
+            std::fs::write(root.join(".dockerignore"), content).unwrap();
+            assert_eq!(
+                dockerignore_sensitive_gaps(&dockerfile, &root, ContainerEngine::Docker).unwrap(),
+                expected,
+                "{name}: {content:?}"
+            );
+        }
+
+        std::fs::write(root.join(".dockerignore"), "*\n!entrypoint.sh\n").unwrap();
+        std::fs::write(root.join("Dockerfile.dockerignore"), "*\n!.env\n").unwrap();
+        std::fs::write(root.join(".containerignore"), "*\n!secrets/*.key\n").unwrap();
+        assert_eq!(
+            dockerignore_sensitive_gaps(&dockerfile, &root, ContainerEngine::Docker).unwrap(),
+            vec![".env"]
+        );
+        assert_eq!(
+            dockerignore_sensitive_gaps(&dockerfile, &root, ContainerEngine::Podman).unwrap(),
+            vec!["*.key"]
         );
 
         std::fs::remove_dir_all(&root).unwrap();
