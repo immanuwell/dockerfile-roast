@@ -121,6 +121,12 @@ curl -fsL ewry.net/droast/install.sh | sh
 brew install droast
 ```
 
+**WinGet** (Windows x64):
+
+```powershell
+winget install --id immanuwell.droast --exact --source winget
+```
+
 **Scoop** (Windows):
 
 ```powershell

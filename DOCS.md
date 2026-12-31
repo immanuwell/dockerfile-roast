@@ -121,6 +121,14 @@ brew update
 brew upgrade droast
 ```
 
+### WinGet
+
+On Windows x64:
+
+```powershell
+winget install --id immanuwell.droast --exact --source winget
+```
+
 ### Cargo
 
 Rust users can install from crates.io:
