@@ -152,7 +152,7 @@ pub fn parse_document(content: &str) -> Dockerfile {
 
     while line_index < lines.len() {
         let line = &lines[line_index];
-        let trimmed = line.text.trim_start_matches([' ', '\t']);
+        let trimmed = line.trimmed_header();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             line_index += 1;
             continue;
@@ -488,6 +488,18 @@ struct PhysicalLine<'a> {
     text: &'a str,
 }
 
+impl<'a> PhysicalLine<'a> {
+    fn trimmed_header(&self) -> &'a str {
+        // Keep the original line and byte offsets intact for source spans.
+        let text = if self.number == 1 {
+            self.text.strip_prefix('\u{feff}').unwrap_or(self.text)
+        } else {
+            self.text
+        };
+        text.trim_start_matches([' ', '\t'])
+    }
+}
+
 fn physical_lines(content: &str) -> Vec<PhysicalLine<'_>> {
     let mut result = Vec::new();
     let mut start = 0usize;
@@ -521,7 +533,7 @@ fn parse_directives(
     let mut escape = '\\';
 
     for line in lines {
-        let trimmed = line.text.trim_start_matches([' ', '\t']);
+        let trimmed = line.trimmed_header();
         if trimmed.is_empty() || !trimmed.starts_with('#') {
             break;
         }

@@ -25,6 +25,46 @@ fn parser_directives_are_structured_and_control_the_escape_token() {
 }
 
 #[test]
+fn initial_utf8_bom_does_not_change_instruction_parsing_or_source_spans() {
+    let source = "\u{feff}FROM scratch\nLABEL marker=\"\u{feff}\"\n";
+    let document = parse_document(source);
+
+    assert!(
+        document.diagnostics.is_empty(),
+        "{:?}",
+        document.diagnostics
+    );
+    let from = &document.instructions[0];
+    assert_eq!(from.instruction, "FROM");
+    assert_eq!(from.keyword_span.text(source), "FROM");
+    assert_eq!(from.keyword_span.start.offset, 3);
+    assert_eq!(from.keyword_span.start.column, 4);
+    assert_eq!(from.span.text(source), "FROM scratch");
+    assert_eq!(document.instructions[1].words[0].value, "marker=\u{feff}");
+}
+
+#[test]
+fn initial_utf8_bom_does_not_hide_parser_directives() {
+    let source = "\u{feff}# escape=`\r\nFROM scratch\r\nRUN echo one `\r\n    && echo two\r\n";
+    let document = parse_document(source);
+
+    assert!(
+        document.diagnostics.is_empty(),
+        "{:?}",
+        document.diagnostics
+    );
+    assert_eq!(document.escape, '`');
+    assert_eq!(document.directives.len(), 1);
+    assert_eq!(document.directives[0].span.text(source), "# escape=`");
+    assert_eq!(document.directives[0].span.start.offset, 3);
+    assert_eq!(document.instructions[1].line, 3);
+    assert_eq!(
+        document.instructions[1].logical_arguments,
+        "echo one     && echo two"
+    );
+}
+
+#[test]
 fn spans_recover_exact_crlf_source_across_continuations() {
     let source = "FROM alpine:3.20\r\nRUN echo one \\\r\n    && echo two\r\n";
     let document = parse_document(source);
